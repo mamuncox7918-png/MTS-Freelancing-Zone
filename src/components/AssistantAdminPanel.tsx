@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import {
   Award,
   CheckCircle2,
@@ -31,7 +31,6 @@ export type AssistantAdminTab =
   | 'overview'
   | 'submissions'
   | 'custom_tasks'
-  | 'completed'
   | 'profile';
 
 export function AssistantAdminPanel({
@@ -79,58 +78,68 @@ export function AssistantAdminPanel({
   const [ctSearch, setCtSearch] = useState('');
   const [ctNotes, setCtNotes] = useState<Record<string, string>>({});
 
-  // Completed Official Tasks search & lightweight session log (approved proofs auto-delete from DB)
-  const [completedSearch, setCompletedSearch] = useState('');
-  const [sessionApproved, setSessionApproved] = useState<
-    Array<{
-      submissionId: string;
-      taskCode: string;
-      taskTitle: string;
-      memberId: string;
-      memberName: string;
-      rewardAmount: number;
-      reviewedAt: string;
-      reviewerId: string;
-    }>
-  >([]);
+  const [sessionApprovedCount, setSessionApprovedCount] = useState(0);
+
+  const effectiveSubStatus = activeTab === 'submissions' ? subFilter : 'pending';
+  const effectiveCtStatus = activeTab === 'custom_tasks' ? ctFilter : 'pending';
+  const needsTasks = activeTab === 'overview' || activeTab === 'submissions';
 
   useEffect(() => {
-    if (currentAssistant.role !== 'assistant_admin' || currentAssistant.status !== 'approved') {
+    if (
+      currentAssistant.role !== 'assistant_admin' ||
+      currentAssistant.status !== 'approved' ||
+      !needsTasks
+    ) {
       return;
     }
+    return onSnapshot(
+      collection(db, 'tasks'),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as TaskItem);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setTasks(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'tasks')
+    );
+  }, [currentAssistant.role, currentAssistant.status, needsTasks]);
 
-    const unsubs = [
-      onSnapshot(
-        collection(db, 'tasks'),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as TaskItem);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setTasks(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'tasks')
-      ),
-      onSnapshot(
-        collection(db, 'submissions'),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as TaskSubmission);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setSubmissions(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'submissions')
-      ),
-      onSnapshot(
-        collection(db, 'customTasks'),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as CustomTaskSubmission);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setCustomTasks(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'customTasks')
-      ),
-    ];
+  useEffect(() => {
+    if (
+      currentAssistant.role !== 'assistant_admin' ||
+      currentAssistant.status !== 'approved' ||
+      activeTab === 'profile'
+    ) {
+      return;
+    }
+    return onSnapshot(
+      query(collection(db, 'submissions'), where('status', '==', effectiveSubStatus)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as TaskSubmission);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setSubmissions(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'submissions')
+    );
+  }, [currentAssistant.role, currentAssistant.status, activeTab, effectiveSubStatus]);
 
-    return () => unsubs.forEach((u) => u());
-  }, [currentAssistant.role, currentAssistant.status]);
+  useEffect(() => {
+    if (
+      currentAssistant.role !== 'assistant_admin' ||
+      currentAssistant.status !== 'approved' ||
+      activeTab === 'profile'
+    ) {
+      return;
+    }
+    return onSnapshot(
+      query(collection(db, 'customTasks'), where('status', '==', effectiveCtStatus)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as CustomTaskSubmission);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setCustomTasks(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'customTasks')
+    );
+  }, [currentAssistant.role, currentAssistant.status, activeTab, effectiveCtStatus]);
 
   useEffect(() => {
     if (!banner || banner.type !== 'success') return;
@@ -146,12 +155,11 @@ export function AssistantAdminPanel({
 
   const stats = useMemo(() => {
     const pendingProofs = submissions.filter((s) => s.status === 'pending').length;
-    const legacyApprovedProofs = submissions.filter((s) => s.status === 'approved').length;
-    const approvedProofs = legacyApprovedProofs + sessionApproved.length;
+    const approvedProofs = sessionApprovedCount;
     const rejectedProofs = submissions.filter((s) => s.status === 'rejected').length;
     const myReviewedCount =
       submissions.filter((s) => s.reviewedBy === currentAssistant.uid).length +
-      sessionApproved.length;
+      sessionApprovedCount;
     const pendingCustomTasks = customTasks.filter((c) => c.status === 'pending').length;
     const uninspectedCustomTasks = customTasks.filter(
       (c) => c.status === 'pending' && c.assistantStatus === 'unreviewed'
@@ -167,7 +175,7 @@ export function AssistantAdminPanel({
       uninspectedCustomTasks,
       activeTasks,
     };
-  }, [submissions, customTasks, tasks, currentAssistant.uid, sessionApproved.length]);
+  }, [submissions, customTasks, tasks, currentAssistant.uid, sessionApprovedCount]);
 
   const filteredSubmissions = useMemo(() => {
     const q = subSearch.trim().toLowerCase();
@@ -198,40 +206,6 @@ export function AssistantAdminPanel({
       );
   }, [customTasks, ctFilter, ctSearch]);
 
-  const completedOfficialTasks = useMemo(() => {
-    const q = completedSearch.trim().toLowerCase();
-    const combined = [
-      ...sessionApproved,
-      ...submissions
-        .filter((s) => s.status === 'approved')
-        .map((s) => ({
-          submissionId: s.submissionId,
-          taskCode: s.taskCode,
-          taskTitle: s.taskTitle,
-          memberId: s.memberId,
-          memberName: s.memberName,
-          rewardAmount: s.rewardAmount,
-          reviewedAt: s.reviewedAt || s.updatedAt,
-          reviewerId: s.reviewerId || '',
-        })),
-    ];
-    const seen = new Set<string>();
-    return combined
-      .filter((item) => {
-        if (seen.has(item.submissionId)) return false;
-        seen.add(item.submissionId);
-        return true;
-      })
-      .filter(
-        (s) =>
-          !q ||
-          s.taskCode.toLowerCase().includes(q) ||
-          s.taskTitle.toLowerCase().includes(q) ||
-          s.memberId.toLowerCase().includes(q) ||
-          s.memberName.toLowerCase().includes(q)
-      );
-  }, [submissions, sessionApproved, completedSearch]);
-
   const handleReviewOfficialSubmission = async (
     submissionId: string,
     decision: 'approved' | 'rejected'
@@ -247,8 +221,6 @@ export function AssistantAdminPanel({
       return;
     }
 
-    const targetSub = submissions.find((s) => s.submissionId === submissionId);
-
     setBusyId(submissionId);
     setBusyAction(decision);
     try {
@@ -259,20 +231,8 @@ export function AssistantAdminPanel({
           rejectionReason: decision === 'rejected' ? trimmedReason : '',
         },
       });
-      if (decision === 'approved' && targetSub) {
-        setSessionApproved((prev) => [
-          {
-            submissionId: targetSub.submissionId,
-            taskCode: targetSub.taskCode,
-            taskTitle: targetSub.taskTitle,
-            memberId: targetSub.memberId,
-            memberName: targetSub.memberName,
-            rewardAmount: targetSub.rewardAmount,
-            reviewedAt: new Date().toISOString(),
-            reviewerId: currentAssistant.memberId,
-          },
-          ...prev,
-        ]);
+      if (decision === 'approved') {
+        setSessionApprovedCount((c) => c + 1);
       }
       setRejectingSubId(null);
       setSubRejectReason('');
@@ -373,7 +333,6 @@ export function AssistantAdminPanel({
     { id: 'overview', label: 'Overview' },
     { id: 'submissions', label: `Official Proofs (${stats.pendingProofs})` },
     { id: 'custom_tasks', label: `Custom Tasks (${stats.pendingCustomTasks})` },
-    { id: 'completed', label: `Completed (${stats.approvedProofs})` },
     { id: 'profile', label: 'Assistant Profile' },
   ];
 
@@ -484,22 +443,18 @@ export function AssistantAdminPanel({
               </p>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('completed')}
-              className="text-left rounded-2xl bg-[#0D1730]/95 border border-emerald-400/30 p-5"
-            >
+            <div className="rounded-2xl bg-[#0D1730]/95 border border-emerald-400/30 p-5">
               <div className="flex items-center justify-between text-emerald-300">
-                <span className="text-xs text-sky-200/80">Approved Official Tasks</span>
+                <span className="text-xs text-sky-200/80">Approved This Session</span>
                 <Award className="w-4 h-4 shrink-0" />
               </div>
               <p className="mt-2 text-2xl sm:text-3xl font-bold font-mono tabular-nums text-teal-300">
                 {stats.approvedProofs}
               </p>
               <p className="mt-1 text-xs text-sky-200/60">
-                {stats.myReviewedCount} submissions reviewed by you
+                Auto-cleaned immediately after wallet credit
               </p>
-            </button>
+            </div>
 
             <div className="rounded-2xl bg-[#0D1730]/95 border border-blue-400/30 p-5">
               <div className="flex items-center justify-between text-blue-300">
@@ -1055,60 +1010,6 @@ export function AssistantAdminPanel({
               })}
             </div>
           )}
-        </div>
-      )}
-
-      {/* 4. COMPLETED OFFICIAL TASKS */}
-      {activeTab === 'completed' && (
-        <div className="space-y-4">
-          <div className="relative max-w-sm">
-            <Search className="w-4 h-4 text-sky-200/50 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="search"
-              value={completedSearch}
-              onChange={(e) => setCompletedSearch(e.target.value)}
-              placeholder="Search task code, title, member..."
-              className="w-full min-h-[42px] pl-10 pr-3 rounded-xl bg-[#0D1730] border border-white/12 text-xs sm:text-sm text-white"
-            />
-          </div>
-
-          <p className="text-xs text-sky-200/65">
-            Approved submissions and proof screenshots are automatically cleared from storage right after wallet credit. Approvals performed in your current session appear below.
-          </p>
-
-          <div className="rounded-2xl bg-[#0D1730]/95 border border-white/10 divide-y divide-white/8 overflow-hidden">
-            {completedOfficialTasks.length === 0 ? (
-              <div className="p-10 text-center text-sm text-sky-200/70">
-                No session-approved official task completions listed right now.
-              </div>
-            ) : (
-              completedOfficialTasks.map((rec) => (
-                <div
-                  key={rec.submissionId}
-                  className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <p className="text-sm font-semibold text-white">
-                      {rec.taskTitle}{' '}
-                      <span className="font-mono tabular-nums text-xs text-sky-200/70">
-                        ({rec.taskCode})
-                      </span>
-                    </p>
-                    <p className="text-xs text-sky-200/65 font-mono tabular-nums">
-                      <span className="text-teal-300 font-semibold">
-                        {rec.memberId} · {rec.memberName}
-                      </span>{' '}
-                      · Approved {formatDateTime(rec.reviewedAt)}
-                      {rec.reviewerId ? ` · By ${rec.reviewerId}` : ''}
-                    </p>
-                  </div>
-                  <span className="font-mono tabular-nums font-bold text-teal-300 text-sm shrink-0">
-                    +{formatBdt(rec.rewardAmount)}
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
         </div>
       )}
 

@@ -362,10 +362,8 @@
         },
         "screenshotAssetId": {
           "type": "string",
-          "description": "MediaAsset ID of the uploaded proof screenshot.",
-          "minLength": 4,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "description": "MediaAsset ID of the uploaded proof screenshot, or empty string once cleaned after rejection.",
+          "maxLength": 128
         },
         "proofLink": {
           "type": "string",

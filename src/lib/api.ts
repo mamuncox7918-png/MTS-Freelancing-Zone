@@ -144,7 +144,7 @@ export async function compressImageFile(
       el.src = bitmapUrl;
     });
 
-    const maxDim = purpose === 'avatar' ? 320 : 960;
+    const maxDim = purpose === 'avatar' ? 240 : 640;
     let width = img.naturalWidth || img.width;
     let height = img.naturalHeight || img.height;
 
@@ -185,8 +185,7 @@ function encodeCanvasWithinLimit(canvas: HTMLCanvasElement): {
   mimeType: 'image/webp' | 'image/jpeg';
   sizeBytes: number;
 } {
-  const qualities = [0.82, 0.72, 0.6, 0.48, 0.36];
-  for (const q of qualities) {
+  const encodeAt = (q: number) => {
     let mimeType: 'image/webp' | 'image/jpeg' = 'image/webp';
     let dataUrl = canvas.toDataURL('image/webp', q);
     if (!dataUrl.startsWith('data:image/webp')) {
@@ -195,10 +194,25 @@ function encodeCanvasWithinLimit(canvas: HTMLCanvasElement): {
     }
     const base64Part = dataUrl.split(',')[1] || '';
     const sizeBytes = Math.ceil((base64Part.length * 3) / 4);
-    if (sizeBytes <= 185000 && dataUrl.length <= 245000) {
-      return { dataUrl, mimeType, sizeBytes };
+    return { dataUrl, mimeType, sizeBytes };
+  };
+
+  // First pass: aim for ultra-lightweight ~45 KB payload (<= 16 Enterprise read units)
+  for (const q of [0.68, 0.56, 0.45, 0.35]) {
+    const encoded = encodeAt(q);
+    if (encoded.sizeBytes <= 48000 && encoded.dataUrl.length <= 66000) {
+      return encoded;
     }
   }
+
+  // Fallback pass for dense text screenshots up to 115 KB
+  for (const q of [0.42, 0.32, 0.25]) {
+    const encoded = encodeAt(q);
+    if (encoded.sizeBytes <= 115000 && encoded.dataUrl.length <= 155000) {
+      return encoded;
+    }
+  }
+
   throw new Error('Image is too complex to compress securely. Please crop or choose a clearer screenshot.');
 }
 

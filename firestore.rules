@@ -179,7 +179,8 @@ service cloud.firestore {
         isValidId(data.userId) &&
         data.memberId is string && data.memberId.size() >= 6 && data.memberId.size() <= 20 &&
         data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 300 &&
-        isValidId(data.screenshotAssetId) &&
+        data.screenshotAssetId is string && data.screenshotAssetId.size() <= 128 &&
+        (data.screenshotAssetId == '' || isValidId(data.screenshotAssetId)) &&
         (!('proofLink' in data) || (
           data.proofLink is string &&
           data.proofLink.size() <= 500 &&
@@ -758,6 +759,7 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(submissionId) && isValidTaskSubmission(incoming()) &&
         incoming().submissionId == submissionId &&
         incoming().userId == request.auth.uid &&
+        isValidId(incoming().screenshotAssetId) &&
         incoming().status == 'pending' &&
         incoming().rejectionReason == '' &&
         incoming().reviewedBy == '' &&
@@ -775,6 +777,7 @@ service cloud.firestore {
         incoming().taskId == existing().taskId &&
         incoming().userId == existing().userId &&
         incoming().rewardAmount == existing().rewardAmount &&
+        (incoming().screenshotAssetId == existing().screenshotAssetId || (isAdmin() && incoming().screenshotAssetId == '')) &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         existing().status == 'pending' &&
@@ -783,7 +786,7 @@ service cloud.firestore {
         incoming().reviewedBy == request.auth.uid &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'rejectionReason', 'reviewedBy', 'reviewerId', 'reviewerName',
-          'reviewerRole', 'reviewAction', 'reviewedAt', 'updatedAt'
+          'reviewerRole', 'reviewAction', 'reviewedAt', 'screenshotAssetId', 'updatedAt'
         ]) &&
         (isAdmin() || isAssistantAdmin());
       allow delete: if isSignedIn() && isValidId(submissionId) && (
@@ -838,7 +841,7 @@ service cloud.firestore {
         incoming().taskName == existing().taskName &&
         incoming().taskDetails == existing().taskDetails &&
         incoming().requestedAmount == existing().requestedAmount &&
-        incoming().screenshotAssetId == existing().screenshotAssetId &&
+        (incoming().screenshotAssetId == existing().screenshotAssetId || (isAdmin() && incoming().status == 'rejected' && incoming().screenshotAssetId == '')) &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           // Action 1: Assistant Admin (or Main Admin) inspects custom task & records recommendation without crediting wallet
@@ -866,7 +869,8 @@ service cloud.firestore {
             incoming().transactionId == '' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'approvedAmount', 'rejectionReason', 'reviewedBy',
-              'reviewerId', 'reviewerName', 'reviewedAt', 'transactionId', 'updatedAt'
+              'reviewerId', 'reviewerName', 'reviewedAt', 'transactionId',
+              'screenshotAssetId', 'updatedAt'
             ])
           )
         );
@@ -898,7 +902,7 @@ service cloud.firestore {
         existing().isRead == false &&
         incoming().isRead == true &&
         incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt']);
-      allow delete: if false;
+      allow delete: if isVerifiedAdminAuth() && isValidId(notificationId) && isAdmin();
     }
 
     match /wallets/{userId} {
@@ -1084,7 +1088,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           )
         );
-      allow delete: if false;
+      allow delete: if isVerifiedAdminAuth() && isValidId(requestId) && isAdmin();
     }
 
     match /adminAuditLogs/{logId} {
@@ -1096,7 +1100,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         (isAdmin() || isAssistantAdmin());
       allow update: if false;
-      allow delete: if false;
+      allow delete: if isVerifiedAdminAuth() && isValidId(logId) && isAdmin();
     }
 
     match /monthlyMemberEarnings/{entryId} {

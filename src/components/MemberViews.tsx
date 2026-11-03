@@ -2267,121 +2267,36 @@ export function MemberWithdrawView({
 }
 
 // ============================================================================
-// 7. Member Profile & Settings (Photo Manager + Approved Password Change Flow)
+// 7. Member Profile & Settings (Lightweight Profile + Direct Password Update)
 // ============================================================================
 export function MemberProfileView({
   profile,
   wallet,
   transactions,
-  passwordRequests,
   onLogout,
 }: {
   profile: UserProfile;
   wallet: MemberWallet | null;
   submissions?: TaskSubmission[];
   transactions: WalletTransaction[];
-  passwordRequests: PasswordChangeRequest[];
+  passwordRequests?: PasswordChangeRequest[];
   onLogout: () => Promise<void>;
 }) {
   const [fullName, setFullName] = useState(profile.fullName);
   const [phone, setPhone] = useState(profile.phone || '');
-  const [stagedAvatarFile, setStagedAvatarFile] = useState<File | null>(null);
-  const [stagedPreview, setStagedPreview] = useState<string | null | undefined>(undefined);
-  const [removePhotoFlag, setRemovePhotoFlag] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMsg, setProfileMsg] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
 
-  // Password Change Request state
-  const [pcrReason, setPcrReason] = useState('');
+  // Direct Password Update state (0 Firestore reads/writes)
   const [pcrBusy, setPcrBusy] = useState(false);
   const [pcrMsg, setPcrMsg] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
 
-  const avatarInputRef = useRef<HTMLInputElement>(null);
-
   const approvedTasksCount = useMemo(() => {
     const rewardSummary = getUnreversedRewardTransactions(transactions);
     return Math.max(Number(profile.completedTasksCount || 0), rewardSummary.allRewards.length);
   }, [profile.completedTasksCount, transactions]);
-
-  const activeApprovedRequest = useMemo(
-    () => passwordRequests.find((r) => r.status === 'approved'),
-    [passwordRequests]
-  );
-  const activePendingRequest = useMemo(
-    () => passwordRequests.find((r) => r.status === 'pending'),
-    [passwordRequests]
-  );
-
-  const handleSelectAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (stagedPreview) URL.revokeObjectURL(stagedPreview);
-    const localUrl = URL.createObjectURL(file);
-    setStagedPreview(localUrl);
-    setStagedAvatarFile(null);
-    setRemovePhotoFlag(false);
-    setProfileMsg(null);
-    setSavingProfile(true);
-    try {
-      const uploaded = await uploadCompressedMedia(file, 'avatar');
-      primeMediaCache(uploaded.assetId, uploaded.previewDataUrl);
-      const safeName = (fullName.trim() || profile.fullName).slice(0, MAX_NAME_LENGTH);
-      const safePhone = BD_MOBILE_PATTERN.test(phone.trim()) ? phone.trim() : profile.phone || '';
-      await apiRequest('/api/profile', {
-        method: 'PUT',
-        body: {
-          fullName: safeName,
-          phone: safePhone,
-          photoAssetId: uploaded.assetId,
-        },
-      });
-      URL.revokeObjectURL(localUrl);
-      setStagedPreview(undefined);
-      setProfileMsg({ type: 'success', text: 'Profile photo uploaded and saved!' });
-    } catch (err) {
-      setStagedAvatarFile(file);
-      setProfileMsg({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to upload profile photo.',
-      });
-    } finally {
-      setSavingProfile(false);
-      e.target.value = '';
-    }
-  };
-
-  const handleStageRemoveAvatar = async () => {
-    if (stagedPreview) URL.revokeObjectURL(stagedPreview);
-    setStagedAvatarFile(null);
-    setStagedPreview(null);
-    setRemovePhotoFlag(true);
-    setProfileMsg(null);
-    setSavingProfile(true);
-    try {
-      const safeName = (fullName.trim() || profile.fullName).slice(0, MAX_NAME_LENGTH);
-      const safePhone = BD_MOBILE_PATTERN.test(phone.trim()) ? phone.trim() : profile.phone || '';
-      await apiRequest('/api/profile', {
-        method: 'PUT',
-        body: {
-          fullName: safeName,
-          phone: safePhone,
-          photoAssetId: '',
-        },
-      });
-      setStagedPreview(undefined);
-      setRemovePhotoFlag(false);
-      setProfileMsg({ type: 'success', text: 'Profile photo removed.' });
-    } catch (err) {
-      setProfileMsg({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to remove profile photo.',
-      });
-    } finally {
-      setSavingProfile(false);
-    }
-  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2403,27 +2318,15 @@ export function MemberProfileView({
 
     setSavingProfile(true);
     try {
-      let nextPhotoAssetId = removePhotoFlag ? '' : profile.photoAssetId;
-      if (stagedAvatarFile) {
-        const uploaded = await uploadCompressedMedia(stagedAvatarFile, 'avatar');
-        primeMediaCache(uploaded.assetId, uploaded.previewDataUrl);
-        nextPhotoAssetId = uploaded.assetId;
-      }
-
       await apiRequest('/api/profile', {
         method: 'PUT',
         body: {
           fullName: cleanName,
           phone: cleanPhone,
-          photoAssetId: nextPhotoAssetId,
+          photoAssetId: '',
         },
       });
-
-      if (stagedPreview) URL.revokeObjectURL(stagedPreview);
-      setStagedAvatarFile(null);
-      setStagedPreview(undefined);
-      setRemovePhotoFlag(false);
-      setProfileMsg({ type: 'success', text: 'Profile and photo updated securely.' });
+      setProfileMsg({ type: 'success', text: 'Profile updated securely.' });
     } catch (err) {
       setProfileMsg({
         type: 'error',
@@ -2434,37 +2337,9 @@ export function MemberProfileView({
     }
   };
 
-  const handleSubmitPasswordRequest = async (e: React.FormEvent) => {
+  const handleDirectPasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPcrMsg(null);
-    if (pcrReason.trim().length < 5) {
-      setPcrMsg({ type: 'error', text: 'Enter a brief reason (minimum 5 characters).' });
-      return;
-    }
-    setPcrBusy(true);
-    try {
-      await apiRequest('/api/password-requests', {
-        method: 'POST',
-        body: { reason: pcrReason.trim() },
-      });
-      setPcrReason('');
-      setPcrMsg({
-        type: 'success',
-        text: 'Password change request submitted. You can update your password once Admin approves it.',
-      });
-    } catch (err) {
-      setPcrMsg({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Could not submit request.',
-      });
-    } finally {
-      setPcrBusy(false);
-    }
-  };
-
-  const handleExecuteApprovedPasswordChange = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeApprovedRequest || !auth.currentUser) return;
+    if (!auth.currentUser) return;
     setPcrMsg(null);
 
     if (newPassword.length < 6) {
@@ -2477,14 +2352,11 @@ export function MemberProfileView({
       const credential = EmailAuthProvider.credential(profile.email, currentPassword);
       await reauthenticateWithCredential(auth.currentUser, credential);
       await updatePassword(auth.currentUser, newPassword);
-      await apiRequest(`/api/password-requests/${activeApprovedRequest.requestId}/complete`, {
-        method: 'POST',
-      });
       setCurrentPassword('');
       setNewPassword('');
       setPcrMsg({
         type: 'success',
-        text: 'Password updated directly via Firebase Authentication and authorization marked Completed.',
+        text: 'Password updated successfully.',
       });
     } catch (err) {
       setPcrMsg({
@@ -2499,18 +2371,14 @@ export function MemberProfileView({
     }
   };
 
-  const handleApprovedResetEmailDispatch = async () => {
-    if (!activeApprovedRequest) return;
+  const handleSendResetEmail = async () => {
     setPcrBusy(true);
     setPcrMsg(null);
     try {
       await sendPasswordResetEmail(auth, profile.email);
-      await apiRequest(`/api/password-requests/${activeApprovedRequest.requestId}/complete`, {
-        method: 'POST',
-      });
       setPcrMsg({
         type: 'success',
-        text: `Verified password reset link sent to ${profile.email} and request marked Completed.`,
+        text: `Password reset link sent to ${profile.email}.`,
       });
     } catch (err) {
       setPcrMsg({
@@ -2528,7 +2396,7 @@ export function MemberProfileView({
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-white">Member Profile & Settings</h1>
           <p className="text-xs sm:text-sm text-sky-200/70 mt-0.5">
-            Manage your identity, profile photo, and security requests.
+            Manage your account details, payout number, and password.
           </p>
         </div>
         <button
@@ -2541,59 +2409,21 @@ export function MemberProfileView({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Profile Details & Photo Editor */}
+        {/* Left: Profile Details */}
         <form
           onSubmit={handleSaveProfile}
           className="lg:col-span-6 rounded-2xl bg-[#0D1730]/95 border border-white/10 p-5 sm:p-6 space-y-5"
         >
-          <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-5 border-b border-white/10">
+          <div className="flex items-center gap-4 pb-5 border-b border-white/10">
             <AvatarDisplay
-              photoAssetId={profile.photoAssetId}
               fullName={fullName || profile.fullName}
-              sizeClass="w-24 h-24 text-xl"
-              previewOverride={stagedPreview}
-              zoomable
+              sizeClass="w-16 h-16 text-lg"
             />
-            <div className="space-y-2">
-              <p className="text-sm font-semibold text-white">Member Profile Photo</p>
-              <p className="text-xs text-sky-200/70">
-                Upload a clear profile photo. Visible on your dashboard and to Admin during verification.
+            <div className="min-w-0">
+              <p className="text-base font-bold text-white truncate">
+                {fullName || profile.fullName}
               </p>
-              <input
-                ref={avatarInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                onChange={handleSelectAvatar}
-                className="hidden"
-              />
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={savingProfile}
-                  onClick={() => avatarInputRef.current?.click()}
-                  className="min-h-[42px] px-4 rounded-xl bg-teal-500 hover:bg-teal-400 disabled:opacity-60 text-xs font-semibold text-slate-950 inline-flex items-center gap-1.5"
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>
-                    {savingProfile
-                      ? 'Uploading Photo...'
-                      : profile.photoAssetId || stagedPreview
-                      ? 'Change Profile Photo'
-                      : 'Upload Profile Photo'}
-                  </span>
-                </button>
-                {(profile.photoAssetId || stagedPreview) && !removePhotoFlag && (
-                  <button
-                    type="button"
-                    disabled={savingProfile}
-                    onClick={handleStageRemoveAvatar}
-                    className="min-h-[42px] px-3.5 rounded-xl bg-rose-500/12 hover:bg-rose-500/20 text-xs font-medium text-rose-300 inline-flex items-center gap-1.5"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Remove</span>
-                  </button>
-                )}
-              </div>
+              <p className="text-xs font-mono text-teal-300 mt-0.5">{profile.memberId}</p>
             </div>
           </div>
 
@@ -2676,15 +2506,14 @@ export function MemberProfileView({
           </button>
         </form>
 
-        {/* Right: Member Settings — Password Change Requests */}
+        {/* Right: Direct Password & Account Security */}
         <section className="lg:col-span-6 rounded-2xl bg-[#0D1730]/95 border border-white/10 p-5 sm:p-6 space-y-5">
           <div className="flex items-start gap-3">
             <Lock className="w-5 h-5 text-teal-300 shrink-0 mt-0.5" />
             <div>
-              <h2 className="text-base font-bold text-white">Password Change Requests</h2>
+              <h2 className="text-base font-bold text-white">Change Password</h2>
               <p className="text-xs text-sky-200/70 mt-1 leading-relaxed">
-                Submit an authorization request to update your password. Passwords are never stored in
-                the database or exposed to Administrators.
+                Update your account password directly through Firebase Authentication.
               </p>
             </div>
           </div>
@@ -2701,146 +2530,56 @@ export function MemberProfileView({
             </div>
           )}
 
-          {activeApprovedRequest ? (
-            <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-400/30 space-y-4">
-              <div className="flex items-center gap-2 text-emerald-300 text-xs font-semibold">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>Admin Approved Your Password Change Request</span>
-              </div>
-              {activeApprovedRequest.decisionNote && (
-                <p className="text-xs text-sky-100">
-                  Admin note: {activeApprovedRequest.decisionNote}
-                </p>
-              )}
-
-              {profile.authProvider === 'password' ? (
-                <form onSubmit={handleExecuteApprovedPasswordChange} className="space-y-3">
-                  <div>
-                    <label className="block text-xs text-sky-200/80 mb-1">Current Password</label>
-                    <input
-                      type="password"
-                      required
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                      className="w-full min-h-[44px] px-3 rounded-xl bg-[#070E20] border border-white/15 text-sm text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-sky-200/80 mb-1">
-                      New Password (sent directly to Firebase Auth)
-                    </label>
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      className="w-full min-h-[44px] px-3 rounded-xl bg-[#070E20] border border-white/15 text-sm text-white"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={pcrBusy}
-                    className="w-full min-h-[46px] px-4 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold text-sm"
-                  >
-                    {pcrBusy ? 'Updating Password...' : 'Update Password Now'}
-                  </button>
-                </form>
-              ) : (
-                <div className="space-y-3">
-                  <p className="text-xs text-sky-100/85 leading-relaxed">
-                    Your account signs in with Google OAuth. Click below to dispatch a verified
-                    Firebase password-setup link to <span className="font-medium">{profile.email}</span>{' '}
-                    and complete this approved request.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={pcrBusy}
-                    onClick={handleApprovedResetEmailDispatch}
-                    className="w-full min-h-[46px] px-4 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold text-sm flex items-center justify-center gap-2"
-                  >
-                    <KeyRound className="w-4 h-4" />
-                    <span>Send Verified Password Link & Complete</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          ) : activePendingRequest ? (
-            <div className="p-4 rounded-2xl bg-purple-500/10 border border-purple-400/25 space-y-1.5">
-              <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-purple-300">
-                <Clock className="w-4 h-4" />
-                <span>Request Pending Admin Review</span>
-              </p>
-              <p className="text-xs text-sky-200/80">Reason: {activePendingRequest.reason}</p>
-              <p className="text-[11px] text-sky-200/55">
-                Submitted {formatDateTime(activePendingRequest.createdAt)}
-              </p>
-            </div>
-          ) : (
-            <form onSubmit={handleSubmitPasswordRequest} className="space-y-3">
+          {profile.authProvider === 'password' && (
+            <form onSubmit={handleDirectPasswordChange} className="space-y-3">
               <div>
-                <label className="block text-xs font-medium text-sky-200/80 mb-1.5">
-                  Reason for Password Change Request
-                </label>
-                <textarea
-                  rows={2}
+                <label className="block text-xs text-sky-200/80 mb-1">Current Password</label>
+                <input
+                  type="password"
                   required
-                  maxLength={400}
-                  value={pcrReason}
-                  onChange={(e) => setPcrReason(e.target.value)}
-                  placeholder="e.g., Routine security rotation or shared device precaution (do NOT type any password here)"
-                  className="w-full p-3 rounded-xl bg-[#070E20] border border-white/15 text-sm text-white placeholder:text-sky-200/35 focus:outline-none focus:border-teal-400"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="w-full min-h-[44px] px-3 rounded-xl bg-[#070E20] border border-white/15 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-sky-200/80 mb-1">
+                  New Password (minimum 6 characters)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="w-full min-h-[44px] px-3 rounded-xl bg-[#070E20] border border-white/15 text-sm text-white"
                 />
               </div>
               <button
                 type="submit"
                 disabled={pcrBusy}
-                className="w-full min-h-[46px] px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-sm font-semibold text-white transition-colors"
+                className="w-full min-h-[46px] px-4 rounded-xl bg-teal-500 hover:bg-teal-400 disabled:opacity-60 text-slate-950 font-semibold text-sm"
               >
-                {pcrBusy ? 'Submitting...' : 'Submit Password Change Request'}
+                {pcrBusy ? 'Updating Password...' : 'Update Password Now'}
               </button>
             </form>
           )}
 
-          <div className="pt-3 border-t border-white/10 flex items-start gap-2.5 text-[11px] text-sky-200/60 leading-relaxed">
-            <ShieldAlert className="w-4 h-4 text-sky-300/70 shrink-0 mt-0.5" />
-            <p>
-              Provider Security Note: MTS Freelancing Zone gates in-app credential updates behind
-              single-use Admin approval records without storing passwords. At the underlying Google
-              Identity Toolkit layer, Firebase Authentication always permits account owners with valid
-              email access to perform emergency email recovery.
+          <div className="pt-3 border-t border-white/10 space-y-2.5">
+            <p className="text-xs text-sky-200/70">
+              Forgot your current password or signed up with Google? Send a password reset link to{' '}
+              <span className="text-white font-medium">{profile.email}</span>.
             </p>
+            <button
+              type="button"
+              disabled={pcrBusy}
+              onClick={handleSendResetEmail}
+              className="w-full min-h-[44px] px-4 rounded-xl bg-white/8 hover:bg-white/12 border border-white/15 text-xs sm:text-sm font-semibold text-white flex items-center justify-center gap-2 transition-colors"
+            >
+              <KeyRound className="w-4 h-4 text-teal-300" />
+              <span>Send Password Reset Email</span>
+            </button>
           </div>
-
-          {passwordRequests.length > 0 && (
-            <div className="pt-3 border-t border-white/10 space-y-2.5">
-              <h3 className="text-xs font-semibold text-sky-200/80">Request History</h3>
-              <div className="divide-y divide-white/8">
-                {passwordRequests.map((req) => (
-                  <div key={req.requestId} className="py-2.5 text-xs space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-white font-medium truncate">{req.reason}</span>
-                      <span
-                        className={`font-semibold capitalize shrink-0 ${
-                          req.status === 'approved' || req.status === 'completed'
-                            ? 'text-emerald-400'
-                            : req.status === 'rejected'
-                            ? 'text-rose-400'
-                            : 'text-amber-300'
-                        }`}
-                      >
-                        {req.status}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-sky-200/55 font-mono tabular-nums">
-                      {formatDateTime(req.createdAt)}
-                      {req.decisionNote ? ` · Decision: ${req.decisionNote}` : ''}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </section>
       </div>
     </div>

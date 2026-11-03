@@ -7,11 +7,9 @@ import React, { Component, useEffect, useState } from 'react';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import {
   Award,
-  ClipboardList,
   FileCheck2,
   FilePlus2,
   Home,
-  KeyRound,
   Layers,
   LogOut,
   Send,
@@ -55,9 +53,7 @@ import { AvatarDisplay } from './components/MediaView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallPrompt';
 import {
   CustomTaskSubmission,
-  MemberNotification,
   MemberPageTab,
-  PasswordChangeRequest,
   TaskItem,
   TaskSubmission,
   UserProfile,
@@ -141,11 +137,8 @@ function AdminOnlyWorkspace({
     { id: 'tasks', label: 'Manage Tasks', icon: Layers },
     { id: 'submissions', label: 'Proof Reviews', icon: FileCheck2 },
     { id: 'custom_tasks', label: 'Custom Tasks', icon: FilePlus2 },
-    { id: 'completed', label: 'Completed Tasks', icon: Award },
     { id: 'withdrawals', label: 'Withdrawals', icon: Send },
     { id: 'ledger', label: 'Wallet Ledger', icon: Wallet },
-    { id: 'passwords', label: 'Password Requests', icon: KeyRound },
-    { id: 'audit', label: 'Audit Log', icon: ClipboardList },
   ];
 
   const adminBottomTabs: {
@@ -297,7 +290,6 @@ function AssistantAdminWorkspace({
     { id: 'overview', label: 'Overview', icon: UserCheck },
     { id: 'submissions', label: 'Official Proofs', icon: FileCheck2 },
     { id: 'custom_tasks', label: 'Custom Tasks', icon: FilePlus2 },
-    { id: 'completed', label: 'Completed Tasks', icon: Award },
     { id: 'profile', label: 'Assistant Profile', icon: UserCircle2 },
   ];
 
@@ -309,7 +301,6 @@ function AssistantAdminWorkspace({
     { id: 'overview', label: 'Overview', icon: UserCheck },
     { id: 'submissions', label: 'Proofs', icon: FileCheck2 },
     { id: 'custom_tasks', label: 'Custom', icon: FilePlus2 },
-    { id: 'completed', label: 'Completed', icon: Award },
     { id: 'profile', label: 'Profile', icon: UserCircle2 },
   ];
 
@@ -407,7 +398,7 @@ function AssistantAdminWorkspace({
       {/* Mobile Assistant Admin Bottom Navigation */}
       <nav
         aria-label="Assistant Admin mobile navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-[#070E20]/95 backdrop-blur-md border-t border-white/10 grid grid-cols-5 items-center px-1"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-[#070E20]/95 backdrop-blur-md border-t border-white/10 grid grid-cols-4 items-center px-1"
       >
         {assistantBottomTabs.map((tab) => {
           const Icon = tab.icon;
@@ -447,84 +438,84 @@ function MemberOnlyWorkspace({
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [submissions, setSubmissions] = useState<TaskSubmission[]>([]);
   const [customTasks, setCustomTasks] = useState<CustomTaskSubmission[]>([]);
-  const [notifications, setNotifications] = useState<MemberNotification[]>([]);
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>([]);
-  const [passwordRequests, setPasswordRequests] = useState<PasswordChangeRequest[]>([]);
+
+  const needsTasks = activeTab === 'home' || activeTab === 'tasks';
+  const needsSubmissions =
+    activeTab === 'home' ||
+    activeTab === 'tasks' ||
+    activeTab === 'completed' ||
+    activeTab === 'proof' ||
+    activeTab === 'profile';
+  const needsCustomTasks = activeTab === 'home' || activeTab === 'custom_task';
+  const needsTransactions = activeTab !== 'best_10' && activeTab !== 'withdraw';
+  const needsWithdrawals = activeTab === 'home' || activeTab === 'withdraw';
 
   useEffect(() => {
-    if (profile.status !== 'approved') return;
+    if (profile.status !== 'approved' || !needsTasks) return;
+    return onSnapshot(
+      query(collection(db, 'tasks'), where('isActive', '==', true)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as TaskItem);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setTasks(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'tasks')
+    );
+  }, [profile.status, needsTasks]);
 
-    const uid = profile.uid;
+  useEffect(() => {
+    if (profile.status !== 'approved' || !needsSubmissions) return;
+    return onSnapshot(
+      query(collection(db, 'submissions'), where('userId', '==', profile.uid)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as TaskSubmission);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setSubmissions(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'submissions')
+    );
+  }, [profile.status, profile.uid, needsSubmissions]);
 
-    const unsubs = [
-      onSnapshot(
-        query(collection(db, 'tasks'), where('isActive', '==', true)),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as TaskItem);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setTasks(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'tasks')
-      ),
-      onSnapshot(
-        query(collection(db, 'submissions'), where('userId', '==', uid)),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as TaskSubmission);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setSubmissions(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'submissions')
-      ),
-      onSnapshot(
-        query(collection(db, 'customTasks'), where('userId', '==', uid)),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as CustomTaskSubmission);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setCustomTasks(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'customTasks')
-      ),
-      onSnapshot(
-        query(collection(db, 'notifications'), where('userId', '==', uid)),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as MemberNotification);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setNotifications(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
-      ),
-      onSnapshot(
-        query(collection(db, 'transactions'), where('userId', '==', uid)),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as WalletTransaction);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setTransactions(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'transactions')
-      ),
-      onSnapshot(
-        query(collection(db, 'withdrawals'), where('userId', '==', uid)),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as WithdrawalRequest);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setWithdrawals(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'withdrawals')
-      ),
-      onSnapshot(
-        query(collection(db, 'passwordChangeRequests'), where('userId', '==', uid)),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as PasswordChangeRequest);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setPasswordRequests(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'passwordChangeRequests')
-      ),
-    ];
+  useEffect(() => {
+    if (profile.status !== 'approved' || !needsCustomTasks) return;
+    return onSnapshot(
+      query(collection(db, 'customTasks'), where('userId', '==', profile.uid)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as CustomTaskSubmission);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setCustomTasks(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'customTasks')
+    );
+  }, [profile.status, profile.uid, needsCustomTasks]);
 
-    return () => unsubs.forEach((u) => u());
-  }, [profile.status, profile.uid]);
+  useEffect(() => {
+    if (profile.status !== 'approved' || !needsTransactions) return;
+    return onSnapshot(
+      query(collection(db, 'transactions'), where('userId', '==', profile.uid)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as WalletTransaction);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setTransactions(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'transactions')
+    );
+  }, [profile.status, profile.uid, needsTransactions]);
+
+  useEffect(() => {
+    if (profile.status !== 'approved' || !needsWithdrawals) return;
+    return onSnapshot(
+      query(collection(db, 'withdrawals'), where('userId', '==', profile.uid)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as WithdrawalRequest);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setWithdrawals(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'withdrawals')
+    );
+  }, [profile.status, profile.uid, needsWithdrawals]);
 
   const sidebarLinks: {
     id: MemberPageTab;
@@ -660,7 +651,7 @@ function MemberOnlyWorkspace({
         ) : activeTab === 'custom_task' ? (
           <CustomTaskSubmissionView
             customTasks={customTasks}
-            notifications={notifications}
+            notifications={[]}
             transactions={transactions}
           />
         ) : activeTab === 'completed' ? (
@@ -693,7 +684,6 @@ function MemberOnlyWorkspace({
             wallet={wallet}
             submissions={submissions}
             transactions={transactions}
-            passwordRequests={passwordRequests}
             onLogout={onLogout}
           />
         ) : (
@@ -703,10 +693,10 @@ function MemberOnlyWorkspace({
             tasks={tasks}
             submissions={submissions}
             customTasks={customTasks}
-            notifications={notifications}
+            notifications={[]}
             transactions={transactions}
             withdrawals={withdrawals}
-            passwordRequests={passwordRequests}
+            passwordRequests={[]}
             onNavigate={setActiveTab}
           />
         )}

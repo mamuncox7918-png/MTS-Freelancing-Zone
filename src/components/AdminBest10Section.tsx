@@ -39,17 +39,16 @@ import type {
   WalletTransaction,
 } from '../types';
 
-type Best10AdminSubTab = 'standings' | 'rewards' | 'winners' | 'audit';
+type Best10AdminSubTab = 'standings' | 'rewards' | 'winners';
 
 export function AdminBest10Section({
   users,
   transactions,
-  auditLogs,
   onBanner,
 }: {
   users: UserProfile[];
   transactions: WalletTransaction[];
-  auditLogs: AdminAuditLog[];
+  auditLogs?: AdminAuditLog[];
   onBanner: (banner: { type: 'error' | 'success'; text: string } | null) => void;
 }) {
   const currentMonthKey = useMemo(() => getDhakaMonthKey(), []);
@@ -114,7 +113,7 @@ export function AdminBest10Section({
     return () => unsub();
   }, []);
 
-  // Subscribe to selected month's projections, winners, and admin notes
+  // Subscribe to selected month's projections; only load winners/admin notes when on Winners tab
   useEffect(() => {
     setMonthEntriesLoaded(false);
     const unsubs = [
@@ -126,25 +125,31 @@ export function AdminBest10Section({
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'monthlyMemberEarnings')
       ),
-      onSnapshot(
-        query(collection(db, 'leaderboardWinners'), where('monthKey', '==', selectedMonthKey)),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as LeaderboardWinner);
-          list.sort((a, b) => a.rank - b.rank);
-          setWinners(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'leaderboardWinners')
-      ),
-      onSnapshot(
-        query(collection(db, 'leaderboardAdminNotes'), where('monthKey', '==', selectedMonthKey)),
-        (snap) => {
-          setWinnerNotes(snap.docs.map((d) => d.data() as LeaderboardWinnerAdminMeta));
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'leaderboardAdminNotes')
-      ),
     ];
+
+    if (subTab === 'winners') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'leaderboardWinners'), where('monthKey', '==', selectedMonthKey)),
+          (snap) => {
+            const list = snap.docs.map((d) => d.data() as LeaderboardWinner);
+            list.sort((a, b) => a.rank - b.rank);
+            setWinners(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'leaderboardWinners')
+        ),
+        onSnapshot(
+          query(collection(db, 'leaderboardAdminNotes'), where('monthKey', '==', selectedMonthKey)),
+          (snap) => {
+            setWinnerNotes(snap.docs.map((d) => d.data() as LeaderboardWinnerAdminMeta));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'leaderboardAdminNotes')
+        )
+      );
+    }
+
     return () => unsubs.forEach((u) => u());
-  }, [selectedMonthKey]);
+  }, [selectedMonthKey, subTab]);
 
   const activePeriod = useMemo(
     () => periods.find((p) => p.monthKey === selectedMonthKey) || null,
@@ -255,17 +260,7 @@ export function AdminBest10Section({
     );
   }, [computedLedger.rankedAll, memberSearch]);
 
-  const leaderboardAuditLogs = useMemo(
-    () =>
-      auditLogs.filter(
-        (l) =>
-          l.targetType === 'leaderboardPeriod' ||
-          l.targetType === 'leaderboardWinner' ||
-          l.action.includes('LEADERBOARD') ||
-          l.action === 'EARNING_REVERSED'
-      ),
-    [auditLogs]
-  );
+
 
   // Handlers
   const updateRewardSlot = (
@@ -601,11 +596,6 @@ export function AdminBest10Section({
                 id: 'winners',
                 label: `Finalized Winners & Delivery (${winners.length})`,
                 icon: Archive,
-              },
-              {
-                id: 'audit',
-                label: `Best 10 Audit Log (${leaderboardAuditLogs.length})`,
-                icon: ClipboardList,
               },
             ] as const
           ).map((tab) => {
@@ -1061,33 +1051,7 @@ export function AdminBest10Section({
         </div>
       )}
 
-      {/* SUB-TAB 4: BEST 10 AUDIT LOG */}
-      {subTab === 'audit' && (
-        <div className="rounded-2xl bg-[#0D1730]/95 border border-white/10 divide-y divide-white/8 overflow-hidden">
-          {leaderboardAuditLogs.length === 0 ? (
-            <div className="p-10 text-center text-sm text-sky-200/65">
-              No Best 10 administrative actions logged yet.
-            </div>
-          ) : (
-            leaderboardAuditLogs.map((log) => (
-              <div
-                key={log.logId}
-                className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-              >
-                <div>
-                  <p className="text-sm font-medium text-white">{log.summary}</p>
-                  <p className="text-xs font-mono tabular-nums text-sky-200/60 mt-0.5">
-                    {log.action} · {log.targetType}/{log.targetId} · {log.adminEmail}
-                  </p>
-                </div>
-                <span className="text-xs font-mono tabular-nums text-sky-200/65 shrink-0">
-                  {formatDateTime(log.createdAt)}
-                </span>
-              </div>
-            ))
-          )}
-        </div>
-      )}
+
 
       {/* MODAL 1: Inspect Member's Monthly Eligible Transactions & Reverse Earning */}
       {inspectedLedgerMember && (

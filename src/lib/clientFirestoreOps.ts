@@ -297,7 +297,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     .trim()
     .toLowerCase();
   const email = rawEmail;
-  const auditAdminEmail = (rawEmail || 'admin@mts.local').slice(0, 150);
   const isInitialAdmin = Boolean(currentUser.emailVerified) && email === BOOTSTRAPPED_ADMIN_EMAIL;
 
   // 1. POST /api/auth/register
@@ -774,7 +773,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       ]);
       if (!targetSnap.exists()) throw new Error('Member registration not found.');
       const targetData = targetSnap.data();
-      const logId = randomDocId('log');
       const batch = writeBatch(db);
 
       batch.update(doc(db, 'users', targetUid), {
@@ -796,16 +794,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           updatedAt: serverTimestamp(),
         });
       }
-      batch.set(doc(db, 'adminAuditLogs', logId), {
-        logId,
-        adminUid: uid,
-        adminEmail: email,
-        action: decision === 'approved' ? 'MEMBER_APPROVED' : 'MEMBER_REJECTED',
-        targetType: 'user',
-        targetId: targetUid,
-        summary: `${decision === 'approved' ? 'Approved' : 'Rejected'} member ${targetData.memberId} (${String(targetData.fullName || '').slice(0, 120)})`.slice(0, 450),
-        createdAt: serverTimestamp(),
-      });
       await batch.commit();
       return { ok: true } as unknown as T;
     } catch (err) {
@@ -823,7 +811,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
 
     const taskId = randomDocId('tsk');
     const taskCode = randomNumericCode('TSK', 5);
-    const logId = randomDocId('log');
 
     try {
       const batch = writeBatch(db);
@@ -838,16 +825,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         createdBy: uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'adminAuditLogs', logId), {
-        logId,
-        adminUid: uid,
-        adminEmail: email,
-        action: 'TASK_CREATED',
-        targetType: 'task',
-        targetId: taskId,
-        summary: `Created task ${taskCode} "${title}" with reward ৳${rewardAmount}`,
-        createdAt: serverTimestamp(),
       });
       await batch.commit();
       return { ok: true, taskId, taskCode } as unknown as T;
@@ -867,9 +844,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     const isActive = Boolean(body.isActive);
 
     try {
-      const taskSnap = await getDoc(doc(db, 'tasks', taskId));
-      if (!taskSnap.exists()) throw new Error('Task not found.');
-      const logId = randomDocId('log');
       const batch = writeBatch(db);
       batch.update(doc(db, 'tasks', taskId), {
         title,
@@ -878,16 +852,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         rewardAmount,
         isActive,
         updatedAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'adminAuditLogs', logId), {
-        logId,
-        adminUid: uid,
-        adminEmail: email,
-        action: 'TASK_UPDATED',
-        targetType: 'task',
-        targetId: taskId,
-        summary: `Updated task ${taskSnap.data().taskCode} ("${title}", ৳${rewardAmount}, ${isActive ? 'Active' : 'Inactive'})`,
-        createdAt: serverTimestamp(),
       });
       await batch.commit();
       return { ok: true } as unknown as T;
@@ -958,8 +922,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           : Promise.resolve(null),
       ]);
 
-      const logId = randomDocId('log');
-      const notifId = randomDocId('ntf');
       const batch = writeBatch(db);
 
       if (decision === 'approved') {
@@ -1062,34 +1024,13 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           approvedAt: nowIso,
           createdAt: serverTimestamp(),
         });
-        batch.set(doc(db, 'notifications', notifId), {
-          notificationId: notifId,
-          userId: memberUid,
-          type: 'task_approved',
-          title: 'Official Task Approved',
-          message: `Your proof for "${taskTitle}" (${taskCode}) was approved and ৳${rewardAmount} was credited to your wallet.`.slice(
-            0,
-            900
-          ),
-          referenceId: submissionId,
-          isRead: false,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        batch.set(doc(db, 'adminAuditLogs', logId), {
-          logId,
-          adminUid: uid,
-          adminEmail: email || reviewerId,
-          action: 'SUBMISSION_APPROVED',
-          targetType: 'submission',
-          targetId: submissionId,
-          summary: `[${reviewerRole === 'admin' ? 'Main Admin' : 'Assistant Admin'} ${reviewerId}] Approved proof for ${taskCode} by ${memberCode}, credited ৳${rewardAmount}, and cleared proof storage`.slice(
-            0,
-            450
-          ),
-          createdAt: serverTimestamp(),
-        });
       } else {
+        const shouldClearRejectedProof =
+          reviewerRole === 'admin' && Boolean(screenshotAssetId && VALID_ID_REGEX.test(screenshotAssetId));
+        if (shouldClearRejectedProof) {
+          batch.delete(doc(db, 'mediaAssets', screenshotAssetId));
+        }
+
         batch.update(doc(db, 'submissions', submissionId), {
           status: 'rejected',
           rejectionReason,
@@ -1099,6 +1040,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           reviewerRole,
           reviewAction: 'rejected',
           reviewedAt: nowIso,
+          ...(shouldClearRejectedProof ? { screenshotAssetId: '' } : {}),
           updatedAt: serverTimestamp(),
         });
 
@@ -1109,33 +1051,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
             updatedAt: serverTimestamp(),
           });
         }
-        batch.set(doc(db, 'notifications', notifId), {
-          notificationId: notifId,
-          userId: memberUid,
-          type: 'task_rejected',
-          title: 'Official Task Proof Rejected',
-          message: `Your proof for "${taskTitle}" (${taskCode}) was rejected. Reason: ${rejectionReason}`.slice(
-            0,
-            900
-          ),
-          referenceId: submissionId,
-          isRead: false,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        batch.set(doc(db, 'adminAuditLogs', logId), {
-          logId,
-          adminUid: uid,
-          adminEmail: email || reviewerId,
-          action: 'SUBMISSION_REJECTED',
-          targetType: 'submission',
-          targetId: submissionId,
-          summary: `[${reviewerRole === 'admin' ? 'Main Admin' : 'Assistant Admin'} ${reviewerId}] Rejected proof for ${taskCode} by ${memberCode}: ${rejectionReason}`.slice(
-            0,
-            450
-          ),
-          createdAt: serverTimestamp(),
-        });
       }
 
       await batch.commit();
@@ -1178,7 +1093,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
 
       const nowIso = new Date().toISOString();
       const txId = randomDocId('tx');
-      const logId = randomDocId('log');
       const batch = writeBatch(db);
 
       batch.update(doc(db, 'withdrawals', withdrawalId), {
@@ -1210,16 +1124,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           referenceId: withdrawalId,
           createdAt: serverTimestamp(),
         });
-        batch.set(doc(db, 'adminAuditLogs', logId), {
-          logId,
-          adminUid: uid,
-          adminEmail: email,
-          action: 'WITHDRAWAL_PAID',
-          targetType: 'withdrawal',
-          targetId: withdrawalId,
-          summary: `Marked withdrawal ${wdrData.transactionCode} Paid via ${wdrData.payoutMethod}: Gross ৳${grossAmount}, Fee ৳${feeAmount}, Net Sent ৳${netAmount}`,
-          createdAt: serverTimestamp(),
-        });
       } else {
         batch.update(doc(db, 'wallets', memberUid), {
           availableBalance: Number(walletData.availableBalance || 0) + grossAmount,
@@ -1237,16 +1141,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           direction: 'credit',
           description: `Full refund for rejected ${wdrData.payoutMethod} withdrawal (${wdrData.transactionCode}): ৳${grossAmount} restored (${adminNote})`,
           referenceId: withdrawalId,
-          createdAt: serverTimestamp(),
-        });
-        batch.set(doc(db, 'adminAuditLogs', logId), {
-          logId,
-          adminUid: uid,
-          adminEmail: email,
-          action: 'WITHDRAWAL_REJECTED_REFUNDED',
-          targetType: 'withdrawal',
-          targetId: withdrawalId,
-          summary: `Rejected withdrawal ${wdrData.transactionCode} and refunded full ৳${grossAmount} to ${wdrData.memberId}: ${adminNote}`,
           createdAt: serverTimestamp(),
         });
       }
@@ -1271,7 +1165,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     try {
       const pcrSnap = await getDoc(doc(db, 'passwordChangeRequests', requestId));
       if (!pcrSnap.exists()) throw new Error('Password change request not found.');
-      const logId = randomDocId('log');
       const batch = writeBatch(db);
       batch.update(doc(db, 'passwordChangeRequests', requestId), {
         status: decision,
@@ -1279,16 +1172,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         reviewedBy: uid,
         reviewedAt: new Date().toISOString(),
         updatedAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'adminAuditLogs', logId), {
-        logId,
-        adminUid: uid,
-        adminEmail: email,
-        action: decision === 'approved' ? 'PASSWORD_CHANGE_APPROVED' : 'PASSWORD_CHANGE_REJECTED',
-        targetType: 'passwordChangeRequest',
-        targetId: requestId,
-        summary: `${decision === 'approved' ? 'Approved' : 'Rejected'} password change request for ${pcrSnap.data().memberId}`,
-        createdAt: serverTimestamp(),
       });
       await batch.commit();
       return { ok: true } as unknown as T;
@@ -1373,7 +1256,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     }
 
     const memberId = randomNumericCode('MTS', 6);
-    const logId = randomDocId('log');
 
     try {
       const batch = writeBatch(db);
@@ -1415,16 +1297,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      batch.set(doc(db, 'adminAuditLogs', logId), {
-        logId,
-        adminUid: uid,
-        adminEmail: email,
-        action: 'ASSISTANT_ADMIN_CREATED',
-        targetType: 'assistantAdmin',
-        targetId: newUid,
-        summary: `Created Assistant Admin account ${memberId} (${fullName} · ${targetEmail})`.slice(0, 450),
-        createdAt: serverTimestamp(),
-      });
       await batch.commit();
       return { ok: true, uid: newUid, memberId } as unknown as T;
     } catch (err) {
@@ -1454,7 +1326,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         throw new Error('Cannot modify Main Admin role.');
       }
 
-      const logId = randomDocId('log');
       const batch = writeBatch(db);
 
       if (action === 'promote' || action === 'reactivate') {
@@ -1496,19 +1367,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         }
       }
 
-      batch.set(doc(db, 'adminAuditLogs', logId), {
-        logId,
-        adminUid: uid,
-        adminEmail: email,
-        action: `ASSISTANT_ADMIN_${String(action).toUpperCase()}`,
-        targetType: 'assistantAdmin',
-        targetId: targetUid,
-        summary: `${String(action).toUpperCase()} Assistant Admin role for ${targetData.memberId} (${targetData.fullName})`.slice(
-          0,
-          450
-        ),
-        createdAt: serverTimestamp(),
-      });
       await batch.commit();
       return { ok: true } as unknown as T;
     } catch (err) {
@@ -1629,7 +1487,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         callerData?.fullName || (assistantSnap.exists() ? assistantSnap.data().fullName : 'Admin')
       );
       const nowIso = new Date().toISOString();
-      const logId = randomDocId('log');
 
       const batch = writeBatch(db);
       batch.update(doc(db, 'customTasks', customTaskId), {
@@ -1640,19 +1497,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         assistantReviewerName: reviewerName,
         assistantReviewedAt: nowIso,
         updatedAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'adminAuditLogs', logId), {
-        logId,
-        adminUid: uid,
-        adminEmail: email || reviewerId,
-        action: 'CUSTOM_TASK_INSPECTED',
-        targetType: 'customTask',
-        targetId: customTaskId,
-        summary: `[${reviewerId}] Marked custom task ${ctData.customTaskCode} as ${assistantStatus}${assistantNote ? `: ${assistantNote}` : ''}`.slice(
-          0,
-          450
-        ),
-        createdAt: serverTimestamp(),
       });
       await batch.commit();
       return { ok: true } as unknown as T;
@@ -1732,8 +1576,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       ]);
 
       const txId = decision === 'approved' ? `tx_custom_${customTaskId}` : '';
-      const notifId = randomDocId('ntf');
-      const logId = randomDocId('log');
       const batch = writeBatch(db);
 
       if (decision === 'approved') {
@@ -1833,34 +1675,11 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           approvedAt: nowIso,
           createdAt: serverTimestamp(),
         });
-        batch.set(doc(db, 'notifications', notifId), {
-          notificationId: notifId,
-          userId: memberUid,
-          type: 'custom_task_approved',
-          title: 'Custom Task Approved & Paid',
-          message: `Your custom task "${taskName}" (${customCode}) was approved by Admin and ৳${finalApprovedAmount} has been credited to your wallet.`.slice(
-            0,
-            900
-          ),
-          referenceId: customTaskId,
-          isRead: false,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        batch.set(doc(db, 'adminAuditLogs', logId), {
-          logId,
-          adminUid: uid,
-          adminEmail: email,
-          action: 'CUSTOM_TASK_APPROVED',
-          targetType: 'customTask',
-          targetId: customTaskId,
-          summary: `Approved custom task ${customCode} ("${taskName}") for ${memberCode}, credited ৳${finalApprovedAmount}, and cleared task storage`.slice(
-            0,
-            450
-          ),
-          createdAt: serverTimestamp(),
-        });
       } else {
+        const hasRejectedProof = Boolean(screenshotAssetId && VALID_ID_REGEX.test(screenshotAssetId));
+        if (hasRejectedProof) {
+          batch.delete(doc(db, 'mediaAssets', screenshotAssetId));
+        }
         batch.update(doc(db, 'customTasks', customTaskId), {
           status: 'rejected',
           approvedAmount: 0,
@@ -1870,34 +1689,8 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           reviewerName,
           reviewedAt: nowIso,
           transactionId: '',
+          ...(hasRejectedProof ? { screenshotAssetId: '' } : {}),
           updatedAt: serverTimestamp(),
-        });
-        batch.set(doc(db, 'notifications', notifId), {
-          notificationId: notifId,
-          userId: memberUid,
-          type: 'custom_task_rejected',
-          title: 'Custom Task Not Approved',
-          message: `Your custom task "${taskName}" (${customCode}) was rejected. Reason: ${rawReason}`.slice(
-            0,
-            900
-          ),
-          referenceId: customTaskId,
-          isRead: false,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        batch.set(doc(db, 'adminAuditLogs', logId), {
-          logId,
-          adminUid: uid,
-          adminEmail: email,
-          action: 'CUSTOM_TASK_REJECTED',
-          targetType: 'customTask',
-          targetId: customTaskId,
-          summary: `Rejected custom task ${customCode} ("${taskName}") for ${memberCode}: ${rawReason}`.slice(
-            0,
-            450
-          ),
-          createdAt: serverTimestamp(),
         });
       }
 
@@ -1970,7 +1763,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       }
 
       const nowIso = new Date().toISOString();
-      const logId = randomDocId('log');
       const ops: BatchOp[] = [];
       const existingPeriodData = periodSnap.exists()
         ? (periodSnap.data() as Record<string, unknown>)
@@ -2036,24 +1828,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           );
         }
       }
-
-      const enabledCount = rewards.filter((r) => r.enabled).length;
-      ops.push((b) =>
-        b.set(doc(db, 'adminAuditLogs', logId), {
-          logId,
-          adminUid: uid,
-          adminEmail: auditAdminEmail,
-          action: isFinalized
-            ? 'FINALIZED_LEADERBOARD_REWARDS_UPDATED'
-            : 'LEADERBOARD_REWARDS_UPDATED',
-          targetType: 'leaderboardPeriod',
-          targetId: monthKey,
-          summary: `Saved Best 10 rewards for ${monthKey} (${enabledCount} active positions, ${
-            rewardsPublished ? 'Published' : 'Draft'
-          })${reason ? ` · Reason: ${reason}` : ''}`.slice(0, 450),
-          createdAt: serverTimestamp(),
-        })
-      );
 
       await commitBatchOpsInChunks(ops);
       return { ok: true } as unknown as T;
@@ -2312,28 +2086,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         }
       }
 
-      if (!silentAutoSync) {
-        const logId = randomDocId('log');
-        ops.push((b) =>
-          b.set(doc(db, 'adminAuditLogs', logId), {
-            logId,
-            adminUid: uid,
-            adminEmail: auditAdminEmail,
-            action: isFinalized
-              ? 'FINALIZED_LEADERBOARD_RECALCULATED'
-              : 'LEADERBOARD_RECALCULATED',
-            targetType: 'leaderboardPeriod',
-            targetId: monthKey,
-            summary: `Recalculated Best 10 for ${monthKey} from verified ledger (${
-              computed.allMemberStats.length
-            } eligible earners, ${changedCount} updated)${
-              reason ? ` · Reason: ${reason}` : ''
-            }`.slice(0, 450),
-            createdAt: serverTimestamp(),
-          })
-        );
-      }
-
       if (ops.length > 0) {
         await commitBatchOpsInChunks(ops);
       }
@@ -2420,8 +2172,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       }
 
       const nowIso = new Date().toISOString();
-      const notifId = randomDocId('ntf');
-      const logId = randomDocId('log');
       const revBatch = writeBatch(db);
 
       revBatch.update(doc(db, 'wallets', memberUid), {
@@ -2456,33 +2206,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           updatedAt: serverTimestamp(),
         });
       }
-
-      revBatch.set(doc(db, 'notifications', notifId), {
-        notificationId: notifId,
-        userId: memberUid,
-        type: 'earning_reversed',
-        title: 'Task Earning Reversed',
-        message: `৳${amount} from "${
-          targetTxData.taskName || refId
-        }" was reversed by Admin. Reason: ${reason}`.slice(0, 900),
-        referenceId: refId,
-        isRead: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      revBatch.set(doc(db, 'adminAuditLogs', logId), {
-        logId,
-        adminUid: uid,
-        adminEmail: auditAdminEmail,
-        action: 'EARNING_REVERSED',
-        targetType: 'transaction',
-        targetId: reversalTxId,
-        summary: `Reversed ৳${amount} earning (${transactionId}) for ${targetTxData.memberId} in ${monthKey} · Reason: ${reason}`.slice(
-          0,
-          450
-        ),
-        createdAt: serverTimestamp(),
-      });
 
       await revBatch.commit();
 
@@ -2830,24 +2553,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         }
       }
 
-      const logId = randomDocId('log');
-      ops.push((b) =>
-        b.set(doc(db, 'adminAuditLogs', logId), {
-          logId,
-          adminUid: uid,
-          adminEmail: auditAdminEmail,
-          action: confirmReFinalize
-            ? 'LEADERBOARD_MONTH_REFINALIZED'
-            : 'LEADERBOARD_MONTH_FINALIZED',
-          targetType: 'leaderboardPeriod',
-          targetId: monthKey,
-          summary: `Finalized Best 10 month ${monthKey} with ${computed.top10.length} archived winners${
-            note ? ` · Note: ${note}` : ''
-          }`.slice(0, 450),
-          createdAt: serverTimestamp(),
-        })
-      );
-
       await commitBatchOpsInChunks(ops);
       return { ok: true, winnerCount: computed.top10.length } as unknown as T;
     } catch (err) {
@@ -2875,7 +2580,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       typeof body.deliveredAt === 'string' ? body.deliveredAt.trim().slice(0, 40) : '';
     const adminNote =
       typeof body.adminNote === 'string' ? body.adminNote.trim().slice(0, 1000) : '';
-    const notifyWinner = body.notifyWinner !== false;
     const nowIso = new Date().toISOString();
 
     try {
@@ -2946,39 +2650,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         )
       );
 
-      if (rewardStatus === 'awarded' && notifyWinner && winData.rewardStatus !== 'awarded') {
-        const notifId = randomDocId('ntf');
-        const prizeText = String(winData.prizeTitle || 'Monthly Best 10 Prize');
-        batch.set(doc(db, 'notifications', notifId), {
-          notificationId: notifId,
-          userId: winUserId,
-          type: 'leaderboard_reward',
-          title: `Best 10 Rank #${winData.rank} Reward Delivered!`,
-          message: `Congratulations! Your ${winData.monthKey} Best 10 reward (${prizeText}) has been marked as Awarded.`.slice(
-            0,
-            900
-          ),
-          referenceId: winnerId,
-          isRead: false,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      const logId = randomDocId('log');
-      batch.set(doc(db, 'adminAuditLogs', logId), {
-        logId,
-        adminUid: uid,
-        adminEmail: auditAdminEmail,
-        action: 'LEADERBOARD_REWARD_STATUS_UPDATED',
-        targetType: 'leaderboardWinner',
-        targetId: winnerId,
-        summary: `Updated ${winData.monthKey} Rank #${winData.rank} (${memberCode}) reward status to ${rewardStatus}${
-          adminNote ? ` · Note: ${adminNote}` : ''
-        }`.slice(0, 450),
-        createdAt: serverTimestamp(),
-      });
-
       await batch.commit();
       return { ok: true } as unknown as T;
     } catch (err) {
@@ -2986,7 +2657,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     }
   }
 
-  // 26. Main Admin: POST /api/admin/submissions/purge-approved
+  // 26. Main Admin: POST /api/admin/submissions/purge-approved (Deep Space & Quota Cleanup)
   if (method === 'POST' && path === '/api/admin/submissions/purge-approved') {
     if (!currentUser.emailVerified) {
       throw new Error('Verified Main Admin authentication required.');
@@ -3001,56 +2672,94 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         adminSnap.exists() ||
         (callerSnap.exists() && callerSnap.data().role === 'admin');
       if (!isMainAdmin) {
-        throw new Error('Only the Main Admin can purge legacy approved records.');
+        throw new Error('Only the Main Admin can run database space cleanup.');
       }
 
-      const [approvedSubsSnap, approvedCustomSnap] = await Promise.all([
+      const [
+        approvedSubsSnap,
+        rejectedSubsSnap,
+        approvedCustomSnap,
+        rejectedCustomSnap,
+        usersSnap,
+        auditSnap,
+        notifSnap,
+        pcrSnap,
+      ] = await Promise.all([
         getDocs(query(collection(db, 'submissions'), where('status', '==', 'approved'))),
+        getDocs(query(collection(db, 'submissions'), where('status', '==', 'rejected'))),
         getDocs(query(collection(db, 'customTasks'), where('status', '==', 'approved'))),
+        getDocs(query(collection(db, 'customTasks'), where('status', '==', 'rejected'))),
+        getDocs(collection(db, 'users')),
+        getDocs(collection(db, 'adminAuditLogs')),
+        getDocs(collection(db, 'notifications')),
+        getDocs(collection(db, 'passwordChangeRequests')),
       ]);
 
       const ops: BatchOp[] = [];
-      const seenAssetIds = new Set<string>();
+      const seenScreenshotIds = new Set<string>();
+      const seenAvatarIds = new Set<string>();
       let deletedSubmissions = 0;
       let deletedCustomTasks = 0;
+      let deletedLogsAndExtras = 0;
 
-      for (const subDoc of approvedSubsSnap.docs) {
+      for (const subDoc of [...approvedSubsSnap.docs, ...rejectedSubsSnap.docs]) {
         deletedSubmissions += 1;
         ops.push((b) => b.delete(doc(db, 'submissions', subDoc.id)));
         const assetId = String(subDoc.data().screenshotAssetId || '').trim();
-        if (assetId && VALID_ID_REGEX.test(assetId) && !seenAssetIds.has(assetId)) {
-          seenAssetIds.add(assetId);
+        if (assetId && VALID_ID_REGEX.test(assetId) && !seenScreenshotIds.has(assetId)) {
+          seenScreenshotIds.add(assetId);
           ops.push((b) => b.delete(doc(db, 'mediaAssets', assetId)));
         }
       }
 
-      for (const ctDoc of approvedCustomSnap.docs) {
+      for (const ctDoc of [...approvedCustomSnap.docs, ...rejectedCustomSnap.docs]) {
         deletedCustomTasks += 1;
         ops.push((b) => b.delete(doc(db, 'customTasks', ctDoc.id)));
         const assetId = String(ctDoc.data().screenshotAssetId || '').trim();
-        if (assetId && VALID_ID_REGEX.test(assetId) && !seenAssetIds.has(assetId)) {
-          seenAssetIds.add(assetId);
+        if (assetId && VALID_ID_REGEX.test(assetId) && !seenScreenshotIds.has(assetId)) {
+          seenScreenshotIds.add(assetId);
           ops.push((b) => b.delete(doc(db, 'mediaAssets', assetId)));
+        }
+      }
+
+      for (const uDoc of usersSnap.docs) {
+        const photoId = String(uDoc.data().photoAssetId || '').trim();
+        if (photoId) {
+          ops.push((b) =>
+            b.update(doc(db, 'users', uDoc.id), {
+              photoAssetId: '',
+              updatedAt: serverTimestamp(),
+            })
+          );
+          if (VALID_ID_REGEX.test(photoId) && !seenAvatarIds.has(photoId) && !seenScreenshotIds.has(photoId)) {
+            seenAvatarIds.add(photoId);
+            ops.push((b) => b.delete(doc(db, 'mediaAssets', photoId)));
+          }
+        }
+      }
+
+      for (const logDoc of auditSnap.docs) {
+        if (VALID_ID_REGEX.test(logDoc.id)) {
+          deletedLogsAndExtras += 1;
+          ops.push((b) => b.delete(doc(db, 'adminAuditLogs', logDoc.id)));
+        }
+      }
+
+      for (const nDoc of notifSnap.docs) {
+        if (VALID_ID_REGEX.test(nDoc.id)) {
+          deletedLogsAndExtras += 1;
+          ops.push((b) => b.delete(doc(db, 'notifications', nDoc.id)));
+        }
+      }
+
+      for (const pDoc of pcrSnap.docs) {
+        if (VALID_ID_REGEX.test(pDoc.id)) {
+          deletedLogsAndExtras += 1;
+          ops.push((b) => b.delete(doc(db, 'passwordChangeRequests', pDoc.id)));
         }
       }
 
       if (ops.length > 0) {
-        const logId = randomDocId('log');
-        ops.push((b) =>
-          b.set(doc(db, 'adminAuditLogs', logId), {
-            logId,
-            adminUid: uid,
-            adminEmail: auditAdminEmail,
-            action: 'APPROVED_SUBMISSIONS_PURGED',
-            targetType: 'system',
-            targetId: 'approved_cleanup',
-            summary: `Purged ${deletedSubmissions} approved official submission(s), ${deletedCustomTasks} approved custom task(s), and ${seenAssetIds.size} proof screenshot(s) to conserve Firestore quota.`.slice(
-              0,
-              450
-            ),
-            createdAt: serverTimestamp(),
-          })
-        );
         await commitBatchOpsInChunks(ops);
       }
 
@@ -3058,7 +2767,10 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         ok: true,
         deletedSubmissions,
         deletedCustomTasks,
-        deletedMediaAssets: seenAssetIds.size,
+        deletedScreenshots: seenScreenshotIds.size,
+        deletedAvatars: seenAvatarIds.size,
+        deletedLogsAndExtras,
+        deletedMediaAssets: seenScreenshotIds.size + seenAvatarIds.size,
       } as unknown as T;
     } catch (err) {
       wrapPermError(err, OperationType.DELETE, 'submissions');

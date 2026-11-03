@@ -269,23 +269,6 @@ async function startServer() {
               buildCreateWrite('admins', user.uid, { uid: user.uid, email: user.email }, ['createdAt'])
             );
           }
-          const logId = generateDocId('log');
-          writes.push(
-            buildCreateWrite(
-              'adminAuditLogs',
-              logId,
-              {
-                logId,
-                adminUid: user.uid,
-                adminEmail: user.email,
-                action: 'INITIAL_ADMIN_PROVISIONED',
-                targetType: 'user',
-                targetId: user.uid,
-                summary: `Provisioned initial Admin account (${memberId}) for ${user.email}`,
-              },
-              ['createdAt']
-            )
-          );
         }
 
         return { writes, result: { status, role, memberId, alreadyExisted: false } };
@@ -855,7 +838,6 @@ async function startServer() {
           }
 
           const targetWallet = await tx.get('wallets', targetUid);
-          const logId = generateDocId('log');
 
           const writes = [
             buildReplaceUpdateWrite(
@@ -868,20 +850,6 @@ async function startServer() {
                 createdAt: preserveTimestamp(targetUser.raw, 'createdAt'),
               },
               targetUser.updateTime
-            ),
-            buildCreateWrite(
-              'adminAuditLogs',
-              logId,
-              {
-                logId,
-                adminUid: admin.uid,
-                adminEmail: admin.email,
-                action: decision === 'approved' ? 'MEMBER_APPROVED' : 'MEMBER_REJECTED',
-                targetType: 'user',
-                targetId: targetUid,
-                summary: `${decision === 'approved' ? 'Approved' : 'Rejected'} member ${targetUser.data.memberId} (${targetUser.data.fullName})`,
-              },
-              ['createdAt']
             ),
           ];
 
@@ -944,7 +912,6 @@ async function startServer() {
 
       const taskId = generateDocId('tsk');
       const taskCode = generateNumericCode('TSK', 5);
-      const logId = generateDocId('log');
 
       await commitSingleOrBatchWrites(admin.idToken, [
         buildCreateWrite(
@@ -961,20 +928,6 @@ async function startServer() {
             createdBy: admin.uid,
           },
           ['createdAt', 'updatedAt']
-        ),
-        buildCreateWrite(
-          'adminAuditLogs',
-          logId,
-          {
-            logId,
-            adminUid: admin.uid,
-            adminEmail: admin.email,
-            action: 'TASK_CREATED',
-            targetType: 'task',
-            targetId: taskId,
-            summary: `Created task ${taskCode} "${title}" with reward ৳${rewardAmount}`,
-          },
-          ['createdAt']
         ),
       ]);
 
@@ -1022,7 +975,6 @@ async function startServer() {
             throw new HttpError(404, 'Task not found.');
           }
 
-          const logId = generateDocId('log');
           const writes = [
             buildReplaceUpdateWrite(
               'tasks',
@@ -1037,20 +989,6 @@ async function startServer() {
                 createdAt: preserveTimestamp(existingTask.raw, 'createdAt'),
               },
               existingTask.updateTime
-            ),
-            buildCreateWrite(
-              'adminAuditLogs',
-              logId,
-              {
-                logId,
-                adminUid: admin.uid,
-                adminEmail: admin.email,
-                action: 'TASK_UPDATED',
-                targetType: 'task',
-                targetId: taskId,
-                summary: `Updated task ${existingTask.data.taskCode} ("${title}", ৳${rewardAmount}, ${isActive ? 'Active' : 'Inactive'})`,
-              },
-              ['createdAt']
             ),
           ];
 
@@ -1123,8 +1061,6 @@ async function startServer() {
               : Promise.resolve(null),
           ]);
 
-          const logId = generateDocId('log');
-          const notifId = generateDocId('ntf');
           const writes: RestWriteOperation[] = [];
 
           if (decision === 'approved') {
@@ -1280,43 +1216,14 @@ async function startServer() {
                   approvedAt: nowIso,
                 },
                 ['createdAt']
-              ),
-              buildCreateWrite(
-                'notifications',
-                notifId,
-                {
-                  notificationId: notifId,
-                  userId: memberUid,
-                  type: 'task_approved',
-                  title: 'Official Task Approved',
-                  message: `Your proof for "${taskTitle}" (${taskCode}) was approved and ৳${rewardAmount} was credited to your wallet.`.slice(
-                    0,
-                    900
-                  ),
-                  referenceId: submissionId,
-                  isRead: false,
-                },
-                ['createdAt', 'updatedAt']
-              ),
-              buildCreateWrite(
-                'adminAuditLogs',
-                logId,
-                {
-                  logId,
-                  adminUid: reviewerAuth.uid,
-                  adminEmail: reviewerAuth.email || reviewerInfo.reviewerId,
-                  action: 'SUBMISSION_APPROVED',
-                  targetType: 'submission',
-                  targetId: submissionId,
-                  summary: `[${reviewerInfo.role === 'admin' ? 'Main Admin' : 'Assistant Admin'} ${reviewerInfo.reviewerId}] Approved proof for ${taskCode} by ${memberCode}, credited ৳${rewardAmount}, and cleared proof storage`.slice(
-                    0,
-                    450
-                  ),
-                },
-                ['createdAt']
               )
             );
           } else {
+            const shouldClearRejectedProof =
+              reviewerInfo.role === 'admin' && Boolean(screenshotAssetId && VALID_ID_REGEX.test(screenshotAssetId));
+            if (shouldClearRejectedProof) {
+              writes.push(buildDeleteWrite('mediaAssets', screenshotAssetId));
+            }
             writes.push(
               buildReplaceUpdateWrite(
                 'submissions',
@@ -1331,6 +1238,7 @@ async function startServer() {
                   reviewerRole: reviewerInfo.role,
                   reviewAction: 'rejected',
                   reviewedAt: nowIso,
+                  ...(shouldClearRejectedProof ? { screenshotAssetId: '' } : {}),
                   createdAt: preserveTimestamp(submission.raw, 'createdAt'),
                 },
                 submission.updateTime
@@ -1352,42 +1260,6 @@ async function startServer() {
                 )
               );
             }
-            writes.push(
-              buildCreateWrite(
-                'notifications',
-                notifId,
-                {
-                  notificationId: notifId,
-                  userId: memberUid,
-                  type: 'task_rejected',
-                  title: 'Official Task Proof Rejected',
-                  message: `Your proof for "${taskTitle}" (${taskCode}) was rejected. Reason: ${rejectionReason}`.slice(
-                    0,
-                    900
-                  ),
-                  referenceId: submissionId,
-                  isRead: false,
-                },
-                ['createdAt', 'updatedAt']
-              ),
-              buildCreateWrite(
-                'adminAuditLogs',
-                logId,
-                {
-                  logId,
-                  adminUid: reviewerAuth.uid,
-                  adminEmail: reviewerAuth.email || reviewerInfo.reviewerId,
-                  action: 'SUBMISSION_REJECTED',
-                  targetType: 'submission',
-                  targetId: submissionId,
-                  summary: `[${reviewerInfo.role === 'admin' ? 'Main Admin' : 'Assistant Admin'} ${reviewerInfo.reviewerId}] Rejected proof for ${taskCode} by ${memberCode}: ${rejectionReason}`.slice(
-                    0,
-                    450
-                  ),
-                },
-                ['createdAt']
-              )
-            );
           }
 
           return { writes, result: true };
@@ -1458,7 +1330,6 @@ async function startServer() {
           const prevTotalFees = Number(wallet.data.totalWithdrawalFees || 0);
 
           const txLedgerId = generateDocId('tx');
-          const logId = generateDocId('log');
 
           const writes = [
             buildReplaceUpdateWrite(
@@ -1508,20 +1379,6 @@ async function startServer() {
                   referenceId: withdrawalId,
                 },
                 ['createdAt']
-              ),
-              buildCreateWrite(
-                'adminAuditLogs',
-                logId,
-                {
-                  logId,
-                  adminUid: admin.uid,
-                  adminEmail: admin.email,
-                  action: 'WITHDRAWAL_PAID',
-                  targetType: 'withdrawal',
-                  targetId: withdrawalId,
-                  summary: `Marked withdrawal ${txCode} Paid via ${payoutMethod}: Gross ৳${grossAmount}, Fee ৳${feeAmount}, Net Sent ৳${netAmount}`,
-                },
-                ['createdAt']
               )
             );
           } else {
@@ -1552,20 +1409,6 @@ async function startServer() {
                   direction: 'credit',
                   description: `Full refund for rejected ${payoutMethod} withdrawal (${txCode}): ৳${grossAmount} restored (${adminNote})`,
                   referenceId: withdrawalId,
-                },
-                ['createdAt']
-              ),
-              buildCreateWrite(
-                'adminAuditLogs',
-                logId,
-                {
-                  logId,
-                  adminUid: admin.uid,
-                  adminEmail: admin.email,
-                  action: 'WITHDRAWAL_REJECTED_REFUNDED',
-                  targetType: 'withdrawal',
-                  targetId: withdrawalId,
-                  summary: `Rejected withdrawal ${txCode} and refunded full ৳${grossAmount} to ${withdrawal.data.memberId}: ${adminNote}`,
                 },
                 ['createdAt']
               )
@@ -1614,7 +1457,6 @@ async function startServer() {
             throw new HttpError(409, `Request is already ${pcr.data.status}.`);
           }
 
-          const logId = generateDocId('log');
           const writes = [
             buildReplaceUpdateWrite(
               'passwordChangeRequests',
@@ -1628,20 +1470,6 @@ async function startServer() {
                 createdAt: preserveTimestamp(pcr.raw, 'createdAt'),
               },
               pcr.updateTime
-            ),
-            buildCreateWrite(
-              'adminAuditLogs',
-              logId,
-              {
-                logId,
-                adminUid: admin.uid,
-                adminEmail: admin.email,
-                action: decision === 'approved' ? 'PASSWORD_REQUEST_APPROVED' : 'PASSWORD_REQUEST_REJECTED',
-                targetType: 'passwordChangeRequest',
-                targetId: requestId,
-                summary: `${decision === 'approved' ? 'Approved' : 'Rejected'} password change request for ${pcr.data.memberId}`,
-              },
-              ['createdAt']
             ),
           ];
 
@@ -1738,7 +1566,6 @@ async function startServer() {
         }
 
         const memberId = generateNumericCode('MTS', 6);
-        const logId = generateDocId('log');
 
         await commitSingleOrBatchWrites(admin.idToken, [
           buildCreateWrite(
@@ -1789,20 +1616,6 @@ async function startServer() {
             },
             ['createdAt', 'updatedAt']
           ),
-          buildCreateWrite(
-            'adminAuditLogs',
-            logId,
-            {
-              logId,
-              adminUid: admin.uid,
-              adminEmail: admin.email,
-              action: 'ASSISTANT_ADMIN_CREATED',
-              targetType: 'assistantAdmin',
-              targetId: newUid,
-              summary: `Created Assistant Admin account ${memberId} (${fullName} · ${email})`.slice(0, 450),
-            },
-            ['createdAt']
-          ),
         ]);
 
         res.json({ ok: true, uid: newUid, memberId });
@@ -1842,7 +1655,6 @@ async function startServer() {
           }
 
           const existingAssistant = await tx.get('assistantAdmins', targetUid);
-          const logId = generateDocId('log');
           const writes = [];
 
           if (action === 'promote' || action === 'reactivate') {
@@ -1914,26 +1726,6 @@ async function startServer() {
               writes.push(buildDeleteWrite('assistantAdmins', targetUid));
             }
           }
-
-          writes.push(
-            buildCreateWrite(
-              'adminAuditLogs',
-              logId,
-              {
-                logId,
-                adminUid: admin.uid,
-                adminEmail: admin.email,
-                action: `ASSISTANT_ADMIN_${String(action).toUpperCase()}`,
-                targetType: 'assistantAdmin',
-                targetId: targetUid,
-                summary: `${String(action).toUpperCase()} Assistant Admin role for ${targetUser.data.memberId} (${targetUser.data.fullName})`.slice(
-                  0,
-                  450
-                ),
-              },
-              ['createdAt']
-            )
-          );
 
           return { writes, result: true };
         });
@@ -2075,7 +1867,6 @@ async function startServer() {
             throw new HttpError(409, `Custom task has already been ${customTask.data.status} by Main Admin.`);
           }
 
-          const logId = generateDocId('log');
           const writes = [
             buildReplaceUpdateWrite(
               'customTasks',
@@ -2091,23 +1882,6 @@ async function startServer() {
                 createdAt: preserveTimestamp(customTask.raw, 'createdAt'),
               },
               customTask.updateTime
-            ),
-            buildCreateWrite(
-              'adminAuditLogs',
-              logId,
-              {
-                logId,
-                adminUid: reviewerAuth.uid,
-                adminEmail: reviewerAuth.email || reviewerInfo.reviewerId,
-                action: 'CUSTOM_TASK_INSPECTED',
-                targetType: 'customTask',
-                targetId: customTaskId,
-                summary: `[${reviewerInfo.reviewerId}] Marked custom task ${customTask.data.customTaskCode} as ${assistantStatus}${assistantNote ? `: ${assistantNote}` : ''}`.slice(
-                  0,
-                  450
-                ),
-              },
-              ['createdAt']
             ),
           ];
 
@@ -2197,8 +1971,6 @@ async function startServer() {
           ]);
 
           const txLedgerId = decision === 'approved' ? `tx_custom_${customTaskId}` : '';
-          const notifId = generateDocId('ntf');
-          const logId = generateDocId('log');
 
           const writes: RestWriteOperation[] = [];
 
@@ -2349,43 +2121,13 @@ async function startServer() {
                   approvedAt: nowIso,
                 },
                 ['createdAt']
-              ),
-              buildCreateWrite(
-                'notifications',
-                notifId,
-                {
-                  notificationId: notifId,
-                  userId: memberUid,
-                  type: 'custom_task_approved',
-                  title: 'Custom Task Approved & Paid',
-                  message: `Your custom task "${taskName}" (${customCode}) was approved by Admin and ৳${finalApprovedAmount} has been credited to your wallet.`.slice(
-                    0,
-                    900
-                  ),
-                  referenceId: customTaskId,
-                  isRead: false,
-                },
-                ['createdAt', 'updatedAt']
-              ),
-              buildCreateWrite(
-                'adminAuditLogs',
-                logId,
-                {
-                  logId,
-                  adminUid: admin.uid,
-                  adminEmail: admin.email,
-                  action: 'CUSTOM_TASK_APPROVED',
-                  targetType: 'customTask',
-                  targetId: customTaskId,
-                  summary: `Approved custom task ${customCode} ("${taskName}") for ${memberCode}, credited ৳${finalApprovedAmount}, and cleared task storage`.slice(
-                    0,
-                    450
-                  ),
-                },
-                ['createdAt']
               )
             );
           } else {
+            const hasRejectedProof = Boolean(screenshotAssetId && VALID_ID_REGEX.test(screenshotAssetId));
+            if (hasRejectedProof) {
+              writes.push(buildDeleteWrite('mediaAssets', screenshotAssetId));
+            }
             writes.push(
               buildReplaceUpdateWrite(
                 'customTasks',
@@ -2400,43 +2142,10 @@ async function startServer() {
                   reviewerName: adminInfo.reviewerName,
                   reviewedAt: nowIso,
                   transactionId: '',
+                  ...(hasRejectedProof ? { screenshotAssetId: '' } : {}),
                   createdAt: preserveTimestamp(customTask.raw, 'createdAt'),
                 },
                 customTask.updateTime
-              ),
-              buildCreateWrite(
-                'notifications',
-                notifId,
-                {
-                  notificationId: notifId,
-                  userId: memberUid,
-                  type: 'custom_task_rejected',
-                  title: 'Custom Task Not Approved',
-                  message: `Your custom task "${taskName}" (${customCode}) was rejected. Reason: ${rawReason}`.slice(
-                    0,
-                    900
-                  ),
-                  referenceId: customTaskId,
-                  isRead: false,
-                },
-                ['createdAt', 'updatedAt']
-              ),
-              buildCreateWrite(
-                'adminAuditLogs',
-                logId,
-                {
-                  logId,
-                  adminUid: admin.uid,
-                  adminEmail: admin.email,
-                  action: 'CUSTOM_TASK_REJECTED',
-                  targetType: 'customTask',
-                  targetId: customTaskId,
-                  summary: `Rejected custom task ${customCode} ("${taskName}") for ${memberCode}: ${rawReason}`.slice(
-                    0,
-                    450
-                  ),
-                },
-                ['createdAt']
               )
             );
           }
@@ -2544,7 +2253,6 @@ async function startServer() {
         }
 
         const nowIso = new Date().toISOString();
-        const logId = generateDocId('log');
         const writes = [];
 
         if (existingPeriod) {
@@ -2622,28 +2330,6 @@ async function startServer() {
             );
           }
         }
-
-        const enabledCount = rewards.filter((r) => r.enabled).length;
-        writes.push(
-          buildCreateWrite(
-            'adminAuditLogs',
-            logId,
-            {
-              logId,
-              adminUid: admin.uid,
-              adminEmail: admin.email,
-              action: isFinalized
-                ? 'FINALIZED_LEADERBOARD_REWARDS_UPDATED'
-                : 'LEADERBOARD_REWARDS_UPDATED',
-              targetType: 'leaderboardPeriod',
-              targetId: monthKey,
-              summary: `Saved Best 10 rewards for ${monthKey} (${enabledCount} active positions, ${
-                rewardsPublished ? 'Published' : 'Draft'
-              })${reason ? ` · Reason: ${reason}` : ''}`.slice(0, 450),
-            },
-            ['createdAt']
-          )
-        );
 
         await commitSingleOrBatchWrites(admin.idToken, writes);
         res.json({ ok: true });
@@ -2953,32 +2639,6 @@ async function startServer() {
           }
         }
 
-        if (!silentAutoSync) {
-          const logId = generateDocId('log');
-          writes.push(
-            buildCreateWrite(
-              'adminAuditLogs',
-              logId,
-              {
-                logId,
-                adminUid: admin.uid,
-                adminEmail: admin.email,
-                action: isFinalized
-                  ? 'FINALIZED_LEADERBOARD_RECALCULATED'
-                  : 'LEADERBOARD_RECALCULATED',
-                targetType: 'leaderboardPeriod',
-                targetId: monthKey,
-                summary: `Recalculated Best 10 for ${monthKey} from verified ledger (${
-                  computed.allMemberStats.length
-                } eligible earners, ${changedCount} updated)${
-                  reason ? ` · Reason: ${reason}` : ''
-                }`.slice(0, 450),
-              },
-              ['createdAt']
-            )
-          );
-        }
-
         if (writes.length > 0) {
           await commitSingleOrBatchWrites(admin.idToken, writes);
         }
@@ -3136,44 +2796,6 @@ async function startServer() {
               )
             );
           }
-
-          const notifId = generateDocId('ntf');
-          const logId = generateDocId('log');
-          writes.push(
-            buildCreateWrite(
-              'notifications',
-              notifId,
-              {
-                notificationId: notifId,
-                userId: memberUid,
-                type: 'earning_reversed',
-                title: 'Task Earning Reversed',
-                message: `৳${amount} from "${
-                  targetTx.data.taskName || refId
-                }" was reversed by Admin. Reason: ${reason}`.slice(0, 900),
-                referenceId: refId,
-                isRead: false,
-              },
-              ['createdAt', 'updatedAt']
-            ),
-            buildCreateWrite(
-              'adminAuditLogs',
-              logId,
-              {
-                logId,
-                adminUid: admin.uid,
-                adminEmail: admin.email,
-                action: 'EARNING_REVERSED',
-                targetType: 'transaction',
-                targetId: reversalTxId,
-                summary: `Reversed ৳${amount} earning (${transactionId}) for ${targetTx.data.memberId} in ${monthKey} · Reason: ${reason}`.slice(
-                  0,
-                  450
-                ),
-              },
-              ['createdAt']
-            )
-          );
 
           return { writes, result: true };
         });
@@ -3576,28 +3198,6 @@ async function startServer() {
           if (noteById.has(staleId)) writes.push(buildDeleteWrite('leaderboardAdminNotes', staleId));
         }
 
-        const logId = generateDocId('log');
-        writes.push(
-          buildCreateWrite(
-            'adminAuditLogs',
-            logId,
-            {
-              logId,
-              adminUid: admin.uid,
-              adminEmail: admin.email,
-              action: confirmReFinalize
-                ? 'LEADERBOARD_MONTH_REFINALIZED'
-                : 'LEADERBOARD_MONTH_FINALIZED',
-              targetType: 'leaderboardPeriod',
-              targetId: monthKey,
-              summary: `Finalized Best 10 month ${monthKey} with ${computed.top10.length} archived winners${
-                note ? ` · Note: ${note}` : ''
-              }`.slice(0, 450),
-            },
-            ['createdAt']
-          )
-        );
-
         await commitSingleOrBatchWrites(admin.idToken, writes);
         res.json({ ok: true, winnerCount: computed.top10.length });
       } catch (err) {
@@ -3634,7 +3234,6 @@ async function startServer() {
           typeof req.body?.deliveredAt === 'string' ? req.body.deliveredAt.trim().slice(0, 40) : '';
         const adminNote =
           typeof req.body?.adminNote === 'string' ? req.body.adminNote.trim().slice(0, 1000) : '';
-        const notifyWinner = req.body?.notifyWinner !== false;
         const nowIso = new Date().toISOString();
 
         await runAtomicTransaction(admin.idToken, async (tx) => {
@@ -3698,54 +3297,6 @@ async function startServer() {
             );
           }
 
-          if (
-            rewardStatus === 'awarded' &&
-            notifyWinner &&
-            winnerDoc.data.rewardStatus !== 'awarded'
-          ) {
-            const notifId = generateDocId('ntf');
-            const prizeText = String(winnerDoc.data.prizeTitle || 'Monthly Best 10 Prize');
-            writes.push(
-              buildCreateWrite(
-                'notifications',
-                notifId,
-                {
-                  notificationId: notifId,
-                  userId: String(winnerDoc.data.userId),
-                  type: 'leaderboard_reward',
-                  title: `Best 10 Rank #${winnerDoc.data.rank} Reward Delivered!`,
-                  message: `Congratulations! Your ${winnerDoc.data.monthKey} Best 10 reward (${prizeText}) has been marked as Awarded.`.slice(
-                    0,
-                    900
-                  ),
-                  referenceId: winnerId,
-                  isRead: false,
-                },
-                ['createdAt', 'updatedAt']
-              )
-            );
-          }
-
-          const logId = generateDocId('log');
-          writes.push(
-            buildCreateWrite(
-              'adminAuditLogs',
-              logId,
-              {
-                logId,
-                adminUid: admin.uid,
-                adminEmail: admin.email,
-                action: 'LEADERBOARD_REWARD_STATUS_UPDATED',
-                targetType: 'leaderboardWinner',
-                targetId: winnerId,
-                summary: `Updated ${winnerDoc.data.monthKey} Rank #${winnerDoc.data.rank} (${memberCode}) reward status to ${rewardStatus}${
-                  adminNote ? ` · Note: ${adminNote}` : ''
-                }`.slice(0, 450),
-              },
-              ['createdAt']
-            )
-          );
-
           return { writes, result: true };
         });
 
@@ -3756,7 +3307,7 @@ async function startServer() {
     }
   );
 
-  // 16. Main Admin: Purge Legacy Approved Submissions & Proof Screenshots
+  // 16. Main Admin: Deep Space & Quota Cleanup
   app.post(
     '/api/admin/submissions/purge-approved',
     requireVerifiedAuth,
@@ -3765,63 +3316,107 @@ async function startServer() {
         const admin = req.authUser!;
         await assertCallerIsAdmin(admin);
 
-        const [approvedSubs, approvedCustom] = await Promise.all([
+        const [
+          approvedSubs,
+          rejectedSubs,
+          approvedCustom,
+          rejectedCustom,
+          userDocs,
+          auditDocs,
+          notifDocs,
+          pcrDocs,
+        ] = await Promise.all([
           queryByUserFieldRest('submissions', 'status', 'approved', admin.idToken),
+          queryByUserFieldRest('submissions', 'status', 'rejected', admin.idToken),
           queryByUserFieldRest('customTasks', 'status', 'approved', admin.idToken),
+          queryByUserFieldRest('customTasks', 'status', 'rejected', admin.idToken),
+          listCollectionRest('users', admin.idToken, 2000),
+          listCollectionRest('adminAuditLogs', admin.idToken, 4000),
+          listCollectionRest('notifications', admin.idToken, 4000),
+          listCollectionRest('passwordChangeRequests', admin.idToken, 2000),
         ]);
 
         const writes: RestWriteOperation[] = [];
-        const seenAssetIds = new Set<string>();
+        const seenScreenshotIds = new Set<string>();
+        const seenAvatarIds = new Set<string>();
         let deletedSubmissions = 0;
         let deletedCustomTasks = 0;
+        let deletedLogsAndExtras = 0;
 
-        for (const sub of approvedSubs) {
+        for (const sub of [...approvedSubs, ...rejectedSubs]) {
           const docId = String(sub.data.submissionId || sub.raw.name.split('/').pop() || '');
           if (docId && VALID_ID_REGEX.test(docId)) {
             deletedSubmissions += 1;
             writes.push(buildDeleteWrite('submissions', docId));
           }
           const assetId = String(sub.data.screenshotAssetId || '').trim();
-          if (assetId && VALID_ID_REGEX.test(assetId) && !seenAssetIds.has(assetId)) {
-            seenAssetIds.add(assetId);
+          if (assetId && VALID_ID_REGEX.test(assetId) && !seenScreenshotIds.has(assetId)) {
+            seenScreenshotIds.add(assetId);
             writes.push(buildDeleteWrite('mediaAssets', assetId));
           }
         }
 
-        for (const ct of approvedCustom) {
+        for (const ct of [...approvedCustom, ...rejectedCustom]) {
           const docId = String(ct.data.customTaskId || ct.raw.name.split('/').pop() || '');
           if (docId && VALID_ID_REGEX.test(docId)) {
             deletedCustomTasks += 1;
             writes.push(buildDeleteWrite('customTasks', docId));
           }
           const assetId = String(ct.data.screenshotAssetId || '').trim();
-          if (assetId && VALID_ID_REGEX.test(assetId) && !seenAssetIds.has(assetId)) {
-            seenAssetIds.add(assetId);
+          if (assetId && VALID_ID_REGEX.test(assetId) && !seenScreenshotIds.has(assetId)) {
+            seenScreenshotIds.add(assetId);
             writes.push(buildDeleteWrite('mediaAssets', assetId));
           }
         }
 
+        for (const u of userDocs) {
+          const uId = String(u.data.uid || u.raw.name.split('/').pop() || '');
+          const photoId = String(u.data.photoAssetId || '').trim();
+          if (photoId && uId && VALID_ID_REGEX.test(uId)) {
+            writes.push(
+              buildReplaceUpdateWrite(
+                'users',
+                uId,
+                {
+                  ...u.data,
+                  photoAssetId: '',
+                  createdAt: preserveTimestamp(u.raw, 'createdAt'),
+                },
+                u.updateTime
+              )
+            );
+            if (VALID_ID_REGEX.test(photoId) && !seenAvatarIds.has(photoId) && !seenScreenshotIds.has(photoId)) {
+              seenAvatarIds.add(photoId);
+              writes.push(buildDeleteWrite('mediaAssets', photoId));
+            }
+          }
+        }
+
+        for (const l of auditDocs) {
+          const docId = String(l.data.logId || l.raw.name.split('/').pop() || '');
+          if (docId && VALID_ID_REGEX.test(docId)) {
+            deletedLogsAndExtras += 1;
+            writes.push(buildDeleteWrite('adminAuditLogs', docId));
+          }
+        }
+
+        for (const n of notifDocs) {
+          const docId = String(n.data.notificationId || n.raw.name.split('/').pop() || '');
+          if (docId && VALID_ID_REGEX.test(docId)) {
+            deletedLogsAndExtras += 1;
+            writes.push(buildDeleteWrite('notifications', docId));
+          }
+        }
+
+        for (const p of pcrDocs) {
+          const docId = String(p.data.requestId || p.raw.name.split('/').pop() || '');
+          if (docId && VALID_ID_REGEX.test(docId)) {
+            deletedLogsAndExtras += 1;
+            writes.push(buildDeleteWrite('passwordChangeRequests', docId));
+          }
+        }
+
         if (writes.length > 0) {
-          const logId = generateDocId('log');
-          writes.push(
-            buildCreateWrite(
-              'adminAuditLogs',
-              logId,
-              {
-                logId,
-                adminUid: admin.uid,
-                adminEmail: admin.email,
-                action: 'APPROVED_SUBMISSIONS_PURGED',
-                targetType: 'system',
-                targetId: 'approved_cleanup',
-                summary: `Purged ${deletedSubmissions} approved official submission(s), ${deletedCustomTasks} approved custom task(s), and ${seenAssetIds.size} proof screenshot(s) to conserve Firestore quota.`.slice(
-                  0,
-                  450
-                ),
-              },
-              ['createdAt']
-            )
-          );
           await commitSingleOrBatchWrites(admin.idToken, writes);
         }
 
@@ -3829,7 +3424,10 @@ async function startServer() {
           ok: true,
           deletedSubmissions,
           deletedCustomTasks,
-          deletedMediaAssets: seenAssetIds.size,
+          deletedScreenshots: seenScreenshotIds.size,
+          deletedAvatars: seenAvatarIds.size,
+          deletedLogsAndExtras,
+          deletedMediaAssets: seenScreenshotIds.size + seenAvatarIds.size,
         });
       } catch (err) {
         next(err);

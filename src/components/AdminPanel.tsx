@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import {
   CheckCircle2,
@@ -27,7 +27,6 @@ import { AdminBest10Section } from './AdminBest10Section';
 import { AdminInspectedMemberModal } from './AdminInspectedMemberModal';
 import { AvatarDisplay, ProofScreenshotViewer } from './MediaView';
 import {
-  AdminAuditLog,
   AssistantAdminRecord,
   BD_MOBILE_PATTERN,
   CustomTaskAssistantStatus,
@@ -38,7 +37,6 @@ import {
   MAX_TASK_TITLE_LENGTH,
   MemberWallet,
   MonthlyMemberEarning,
-  PasswordChangeRequest,
   TaskItem,
   TaskSubmission,
   UserProfile,
@@ -54,11 +52,8 @@ export type AdminTab =
   | 'tasks'
   | 'submissions'
   | 'custom_tasks'
-  | 'completed'
   | 'withdrawals'
-  | 'ledger'
-  | 'passwords'
-  | 'audit';
+  | 'ledger';
 
 export function AdminPanel({
   currentAdmin,
@@ -87,14 +82,9 @@ export function AdminPanel({
   const [customTasks, setCustomTasks] = useState<CustomTaskSubmission[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>([]);
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
-  const [passwordRequests, setPasswordRequests] = useState<PasswordChangeRequest[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
   const [currentMonthEntries, setCurrentMonthEntries] = useState<MonthlyMemberEarning[]>([]);
-  const [usersLoaded, setUsersLoaded] = useState(false);
   const [transactionsLoaded, setTransactionsLoaded] = useState(false);
-  const [monthEntriesLoaded, setMonthEntriesLoaded] = useState(false);
   const [purgingApproved, setPurgingApproved] = useState(false);
-  const initialLeaderboardSyncedRef = useRef<boolean>(false);
 
   const [banner, setBanner] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
   const [cardError, setCardError] = useState<{ id: string; text: string } | null>(null);
@@ -138,8 +128,7 @@ export function AdminPanel({
   const [rejectingCtId, setRejectingCtId] = useState<string | null>(null);
   const [ctRejectReason, setCtRejectReason] = useState('');
 
-  // Completed records & ledger search
-  const [completedSearch, setCompletedSearch] = useState('');
+  // Ledger search
   const [ledgerSearch, setLedgerSearch] = useState('');
 
   // Withdrawal review state
@@ -151,126 +140,148 @@ export function AdminPanel({
   const [wdrPaymentRef, setWdrPaymentRef] = useState('');
   const [wdrAdminNote, setWdrAdminNote] = useState('');
 
-  // Password request decision note
-  const [pcrNotes, setPcrNotes] = useState<Record<string, string>>({});
+  const hasInspectedMember = Boolean(inspectedMember);
+  const needsTasks = activeTab === 'overview' || activeTab === 'tasks';
+  const needsAssistants =
+    activeTab === 'overview' || activeTab === 'assistants' || activeTab === 'members';
+  const needsWallets =
+    activeTab === 'members' ||
+    activeTab === 'withdrawals' ||
+    activeTab === 'ledger' ||
+    hasInspectedMember;
+  const needsTransactions =
+    activeTab === 'ledger' || activeTab === 'best_10' || hasInspectedMember;
+  const needsSubmissions =
+    activeTab === 'overview' || activeTab === 'submissions' || hasInspectedMember;
+  const effectiveSubStatus = activeTab === 'submissions' ? subFilter : 'pending';
+  const needsCustomTasks = activeTab === 'overview' || activeTab === 'custom_tasks';
+  const effectiveCtStatus = activeTab === 'custom_tasks' ? ctFilter : 'pending';
+  const needsWithdrawals =
+    activeTab === 'overview' || activeTab === 'withdrawals' || hasInspectedMember;
+  const effectiveWdrStatus = activeTab === 'withdrawals' ? wdrFilter : 'pending';
 
+  // Core users listener (lightweight 1 doc per member, cached via IndexedDB)
   useEffect(() => {
     if (currentAdmin.role !== 'admin') return;
-
-    const unsubs = [
-      onSnapshot(
-        collection(db, 'users'),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as UserProfile);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setUsers(list);
-          setUsersLoaded(true);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'users')
-      ),
-      onSnapshot(
-        collection(db, 'wallets'),
-        (snap) => {
-          setWallets(snap.docs.map((d) => d.data() as MemberWallet));
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'wallets')
-      ),
-      onSnapshot(
-        collection(db, 'tasks'),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as TaskItem);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setTasks(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'tasks')
-      ),
-      onSnapshot(
-        collection(db, 'submissions'),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as TaskSubmission);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setSubmissions(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'submissions')
-      ),
-      onSnapshot(
-        collection(db, 'withdrawals'),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as WithdrawalRequest);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setWithdrawals(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'withdrawals')
-      ),
-      onSnapshot(
-        collection(db, 'transactions'),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as WalletTransaction);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setTransactions(list);
-          setTransactionsLoaded(true);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'transactions')
-      ),
-      onSnapshot(
-        collection(db, 'passwordChangeRequests'),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as PasswordChangeRequest);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setPasswordRequests(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'passwordChangeRequests')
-      ),
-      onSnapshot(
-        collection(db, 'customTasks'),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as CustomTaskSubmission);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setCustomTasks(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'customTasks')
-      ),
-      onSnapshot(
-        collection(db, 'assistantAdmins'),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as AssistantAdminRecord);
-          list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          setAssistantRecords(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'assistantAdmins')
-      ),
-      onSnapshot(
-        query(
-          collection(db, 'monthlyMemberEarnings'),
-          where('monthKey', '==', getDhakaMonthKey())
-        ),
-        (snap) => {
-          setCurrentMonthEntries(snap.docs.map((d) => d.data() as MonthlyMemberEarning));
-          setMonthEntriesLoaded(true);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'monthlyMemberEarnings')
-      ),
-    ];
-
-    return () => unsubs.forEach((u) => u());
+    return onSnapshot(
+      collection(db, 'users'),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as UserProfile);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setUsers(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+    );
   }, [currentAdmin.role]);
 
-  // Lazy-load adminAuditLogs ONLY when viewing Audit Log or Best 10 tabs to conserve daily Firestore read quota
   useEffect(() => {
-    if (currentAdmin.role !== 'admin') return;
-    if (activeTab !== 'audit' && activeTab !== 'best_10') return;
-
-    const unsub = onSnapshot(
-      collection(db, 'adminAuditLogs'),
+    if (currentAdmin.role !== 'admin' || !needsTasks) return;
+    return onSnapshot(
+      collection(db, 'tasks'),
       (snap) => {
-        const list = snap.docs.map((d) => d.data() as AdminAuditLog);
+        const list = snap.docs.map((d) => d.data() as TaskItem);
         list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-        setAuditLogs(list);
+        setTasks(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'adminAuditLogs')
+      (err) => handleFirestoreError(err, OperationType.LIST, 'tasks')
     );
+  }, [currentAdmin.role, needsTasks]);
 
-    return () => unsub();
+  useEffect(() => {
+    if (currentAdmin.role !== 'admin' || !needsAssistants) return;
+    return onSnapshot(
+      collection(db, 'assistantAdmins'),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as AssistantAdminRecord);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setAssistantRecords(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'assistantAdmins')
+    );
+  }, [currentAdmin.role, needsAssistants]);
+
+  useEffect(() => {
+    if (currentAdmin.role !== 'admin' || !needsWallets) return;
+    return onSnapshot(
+      collection(db, 'wallets'),
+      (snap) => {
+        setWallets(snap.docs.map((d) => d.data() as MemberWallet));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'wallets')
+    );
+  }, [currentAdmin.role, needsWallets]);
+
+  useEffect(() => {
+    if (currentAdmin.role !== 'admin' || !needsSubmissions) return;
+    const q = hasInspectedMember
+      ? collection(db, 'submissions')
+      : query(collection(db, 'submissions'), where('status', '==', effectiveSubStatus));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as TaskSubmission);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setSubmissions(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'submissions')
+    );
+  }, [currentAdmin.role, needsSubmissions, hasInspectedMember, effectiveSubStatus]);
+
+  useEffect(() => {
+    if (currentAdmin.role !== 'admin' || !needsCustomTasks) return;
+    return onSnapshot(
+      query(collection(db, 'customTasks'), where('status', '==', effectiveCtStatus)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as CustomTaskSubmission);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setCustomTasks(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'customTasks')
+    );
+  }, [currentAdmin.role, needsCustomTasks, effectiveCtStatus]);
+
+  useEffect(() => {
+    if (currentAdmin.role !== 'admin' || !needsWithdrawals) return;
+    const q = hasInspectedMember
+      ? collection(db, 'withdrawals')
+      : query(collection(db, 'withdrawals'), where('status', '==', effectiveWdrStatus));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as WithdrawalRequest);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setWithdrawals(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'withdrawals')
+    );
+  }, [currentAdmin.role, needsWithdrawals, hasInspectedMember, effectiveWdrStatus]);
+
+  useEffect(() => {
+    if (currentAdmin.role !== 'admin' || !needsTransactions) return;
+    return onSnapshot(
+      collection(db, 'transactions'),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as WalletTransaction);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setTransactions(list);
+        setTransactionsLoaded(true);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'transactions')
+    );
+  }, [currentAdmin.role, needsTransactions]);
+
+  useEffect(() => {
+    if (currentAdmin.role !== 'admin' || activeTab !== 'overview') return;
+    return onSnapshot(
+      query(
+        collection(db, 'monthlyMemberEarnings'),
+        where('monthKey', '==', getDhakaMonthKey())
+      ),
+      (snap) => {
+        setCurrentMonthEntries(snap.docs.map((d) => d.data() as MonthlyMemberEarning));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'monthlyMemberEarnings')
+    );
   }, [currentAdmin.role, activeTab]);
 
   const currentDhakaMonthKey = useMemo(() => getDhakaMonthKey(), []);
@@ -282,41 +293,6 @@ export function AdminPanel({
     () => computeMonthlyLeaderboardFromTransactions(currentDhakaMonthKey, transactions, users),
     [currentDhakaMonthKey, transactions, users]
   );
-
-  // One-time silent reconciliation ONLY after users, transactions, and monthlyMemberEarnings have all loaded
-  useEffect(() => {
-    if (currentAdmin.role !== 'admin') return;
-    if (initialLeaderboardSyncedRef.current) return;
-    if (!usersLoaded || !transactionsLoaded || !monthEntriesLoaded) return;
-
-    initialLeaderboardSyncedRef.current = true;
-
-    const existingMap = new Map(currentMonthEntries.map((e) => [e.userId, e]));
-    const needsSync =
-      currentMonthLeaderboard.allMemberStats.some((stat) => {
-        const prev = existingMap.get(stat.userId);
-        return !prev || prev.eligibleEarnings !== stat.eligibleEarnings;
-      }) ||
-      currentMonthEntries.some(
-        (prev) =>
-          prev.eligibleEarnings > 0 &&
-          !currentMonthLeaderboard.allMemberStats.some((s) => s.userId === prev.userId)
-      );
-
-    if (!needsSync) return;
-    apiRequest('/api/admin/leaderboard/recalculate', {
-      method: 'POST',
-      body: { monthKey: currentDhakaMonthKey, silentAutoSync: true },
-    }).catch(() => undefined);
-  }, [
-    currentAdmin.role,
-    usersLoaded,
-    transactionsLoaded,
-    monthEntriesLoaded,
-    currentMonthEntries,
-    currentMonthLeaderboard.allMemberStats,
-    currentDhakaMonthKey,
-  ]);
 
   const walletByUid = useMemo(() => {
     const map = new Map<string, MemberWallet>();
@@ -341,12 +317,7 @@ export function AdminPanel({
     [transactions]
   );
 
-  const legacyApprovedCount = useMemo(
-    () =>
-      submissions.filter((s) => s.status === 'approved').length +
-      customTasks.filter((c) => c.status === 'approved').length,
-    [submissions, customTasks]
-  );
+  const legacyApprovedCount = 0;
 
   const stats = useMemo(() => {
     const membersOnly = users.filter((u) => u.role === 'member');
@@ -358,15 +329,20 @@ export function AdminPanel({
     const approvedMembers = membersOnly.filter((u) => u.status === 'approved').length;
     const activeTasks = tasks.filter((t) => t.isActive).length;
     const pendingProofs = submissions.filter((s) => s.status === 'pending').length;
-    const approvedProofs = unreversedRewards.rewards.filter((t) => t.type === 'task_reward').length;
+    const approvedProofs = transactionsLoaded
+      ? unreversedRewards.rewards.filter((t) => t.type === 'task_reward').length
+      : membersOnly.reduce((acc, u) => acc + Number(u.completedTasksCount || 0), 0);
     const pendingCustomTasks = customTasks.filter((c) => c.status === 'pending').length;
-    const approvedCustomTasks = unreversedRewards.rewards.filter(
-      (t) => t.type === 'custom_task_reward'
-    ).length;
+    const approvedCustomTasks = transactionsLoaded
+      ? unreversedRewards.rewards.filter((t) => t.type === 'custom_task_reward').length
+      : 0;
     const pendingWithdrawals = withdrawals.filter((w) => w.status === 'pending');
     const paidWithdrawals = withdrawals.filter((w) => w.status === 'paid');
 
-    const totalRewardsCredited = wallets.reduce((acc, w) => acc + Number(w.totalEarnings || 0), 0);
+    const totalRewardsCredited =
+      wallets.length > 0
+        ? wallets.reduce((acc, w) => acc + Number(w.totalEarnings || 0), 0)
+        : membersOnly.reduce((acc, u) => acc + Number(u.totalEarnings || 0), 0);
     const totalPaidGross = paidWithdrawals.reduce((acc, w) => acc + Number(w.grossAmount || 0), 0);
     const totalPaidNet = paidWithdrawals.reduce((acc, w) => acc + Number(w.netAmount || 0), 0);
     const totalFeesCollected = paidWithdrawals.reduce((acc, w) => acc + Number(w.feeAmount || 0), 0);
@@ -374,6 +350,9 @@ export function AdminPanel({
       (acc, w) => acc + Number(w.grossAmount || 0),
       0
     );
+    const best10Count = transactionsLoaded
+      ? currentMonthLeaderboard.top10.length
+      : Math.min(10, currentMonthEntries.filter((e) => e.eligibleEarnings > 0).length);
 
     return {
       totalMembers: membersOnly.length,
@@ -392,7 +371,7 @@ export function AdminPanel({
       totalPaidGross,
       totalPaidNet,
       totalFeesCollected,
-      pendingPasswordReqs: passwordRequests.filter((p) => p.status === 'pending').length,
+      best10Count,
     };
   }, [
     users,
@@ -401,9 +380,11 @@ export function AdminPanel({
     tasks,
     submissions,
     customTasks,
+    transactionsLoaded,
     unreversedRewards.rewards,
     withdrawals,
-    passwordRequests,
+    currentMonthLeaderboard.top10.length,
+    currentMonthEntries,
   ]);
 
   async function handlePurgeApproved() {
@@ -414,18 +395,20 @@ export function AdminPanel({
         deletedSubmissions: number;
         deletedCustomTasks: number;
         deletedScreenshots: number;
+        deletedAvatars?: number;
+        deletedLogsAndExtras?: number;
       }>('/api/admin/submissions/purge-approved', {
         method: 'POST',
         body: {},
       });
       setBanner({
         type: 'success',
-        text: `Cleaned up ${res.deletedSubmissions} old approved task(s), ${res.deletedCustomTasks} approved custom task(s), and ${res.deletedScreenshots} proof screenshot(s) from database storage.`,
+        text: `স্পেস খালি হয়েছে: ${res.deletedSubmissions}টি পুরাতন টাস্ক, ${res.deletedCustomTasks}টি কাস্টম টাস্ক, ${res.deletedScreenshots}টি স্ক্রিনশট, ${res.deletedAvatars ?? 0}টি প্রোফাইল ছবি এবং ${res.deletedLogsAndExtras ?? 0}টি পুরাতন লগ/নোটিফিকেশন ডিলিট করা হয়েছে।`,
       });
     } catch (err: any) {
       setBanner({
         type: 'error',
-        text: err?.message || 'Failed to clean up old approved submissions.',
+        text: err?.message || 'Failed to clean up database storage.',
       });
     } finally {
       setPurgingApproved(false);
@@ -828,34 +811,6 @@ export function AdminPanel({
     }
   };
 
-  const handleReviewPasswordRequest = async (
-    requestId: string,
-    decision: 'approved' | 'rejected'
-  ) => {
-    setBanner(null);
-    setBusyId(requestId);
-    try {
-      await apiRequest(`/api/admin/password-requests/${requestId}/review`, {
-        method: 'POST',
-        body: {
-          decision,
-          decisionNote: (pcrNotes[requestId] || '').trim().slice(0, MAX_REASON_LENGTH),
-        },
-      });
-      setBanner({
-        type: 'success',
-        text: `Password change request ${decision}.`,
-      });
-    } catch (err) {
-      setBanner({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to review password request.',
-      });
-    } finally {
-      setBusyId(null);
-    }
-  };
-
   const filteredMembers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
     return users
@@ -869,35 +824,6 @@ export function AdminPanel({
           (u.phone || '').toLowerCase().includes(q)
       );
   }, [users, memberFilter, memberSearch]);
-
-  const completedRecords = useMemo(() => {
-    const q = completedSearch.trim().toLowerCase();
-    return unreversedRewards.rewards
-      .map((tx) => {
-        const member = userByUid.get(tx.userId);
-        const memberName = member?.fullName || tx.memberId;
-        const codeMatch = (tx.description || '').match(/\b((?:TSK|CTK)-\d{4,6})\b/);
-        const taskCode = tx.taskCode || (codeMatch ? codeMatch[1] : tx.type === 'custom_task_reward' ? 'CUSTOM' : 'TASK');
-        return {
-          transactionId: tx.transactionId,
-          userId: tx.userId,
-          memberId: tx.memberId,
-          memberName,
-          taskCode,
-          taskTitle: tx.description,
-          rewardAmount: tx.amount,
-          approvedAt: tx.createdAt,
-        };
-      })
-      .filter(
-        (r) =>
-          !q ||
-          r.taskCode.toLowerCase().includes(q) ||
-          r.taskTitle.toLowerCase().includes(q) ||
-          r.memberId.toLowerCase().includes(q) ||
-          r.memberName.toLowerCase().includes(q)
-      );
-  }, [unreversedRewards.rewards, userByUid, completedSearch]);
 
   const filteredLedger = useMemo(() => {
     const q = ledgerSearch.trim().toLowerCase();
@@ -974,17 +900,14 @@ export function AdminPanel({
 
   const navItems: { id: AdminTab; label: string }[] = [
     { id: 'overview', label: 'Overview' },
-    { id: 'best_10', label: `Best 10 (${currentMonthLeaderboard.top10.length})` },
+    { id: 'best_10', label: `Best 10 (${stats.best10Count})` },
     { id: 'members', label: `Members (${stats.pendingMembers})` },
     { id: 'assistants', label: `Assistant Admins (${stats.activeAssistantsCount})` },
     { id: 'tasks', label: `Tasks (${tasks.length})` },
     { id: 'submissions', label: `Proofs (${stats.pendingProofs})` },
     { id: 'custom_tasks', label: `Custom Tasks (${stats.pendingCustomTasks})` },
-    { id: 'completed', label: 'Completed' },
     { id: 'withdrawals', label: `Withdrawals (${stats.pendingWithdrawalsCount})` },
     { id: 'ledger', label: 'Ledger' },
-    { id: 'passwords', label: `Passwords (${stats.pendingPasswordReqs})` },
-    { id: 'audit', label: 'Audit Log' },
   ];
 
   return (
@@ -1136,7 +1059,7 @@ export function AdminPanel({
                   <span>Best 10 ({currentDhakaBounds.monthLabel})</span>
                 </p>
                 <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-amber-300">
-                  {currentMonthLeaderboard.top10.length} / 10
+                  {stats.best10Count} / 10
                 </p>
                 <p className="mt-1 text-xs text-sky-200/60">
                   Configure prizes, finalize archives & track delivery
@@ -1161,7 +1084,7 @@ export function AdminPanel({
                   {stats.pendingCustomTasks}
                 </p>
                 <p className="mt-1 text-xs text-sky-200/60">
-                  {stats.approvedCustomTasks} custom tasks paid · Final Main Admin approval required
+                  Final Main Admin approval required
                 </p>
               </div>
               <span className="min-h-[38px] px-3 rounded-xl bg-teal-500/15 text-teal-200 text-xs font-semibold inline-flex items-center shrink-0">
@@ -1189,39 +1112,29 @@ export function AdminPanel({
             </button>
           </div>
 
-          {/* Recent Admin Audit Preview */}
-          <div className="rounded-2xl bg-[#0D1730]/95 border border-white/10 overflow-hidden">
-            <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between">
-              <h2 className="text-base font-semibold text-white">Recent Administrative Actions</h2>
-              <button
-                type="button"
-                onClick={() => setActiveTab('audit')}
-                className="text-xs font-semibold text-teal-300 hover:text-teal-200"
-              >
-                Full Audit Log
-              </button>
+          {/* Deep Database Space & Quota Cleanup Card */}
+          <div className="rounded-2xl bg-[#0D1730]/95 border border-teal-400/25 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-sm sm:text-base font-semibold text-white">
+                ডাটাবেস স্পেস ও ডেইলি কোটা সেভার (Deep Space Cleanup)
+              </h2>
+              <p className="text-xs text-sky-200/70 leading-relaxed max-w-2xl">
+                পুরাতন Approved/Rejected টাস্কের স্ক্রিনশট, প্রোফাইল ছবি, অডিট লগ, নোটিফিকেশন এবং পাসওয়ার্ড রিকোয়েস্ট এক ক্লিকে মুছে ফেলে ডাটাবেসের জায়গা খালি করুন। মেম্বারদের ওয়ালেট ব্যালেন্স ও Best 10 হিসাব সম্পূর্ণ অক্ষত থাকবে।
+              </p>
             </div>
-            {auditLogs.length === 0 ? (
-              <div className="p-8 text-center text-xs text-sky-200/65">
-                Administrative actions will be recorded here automatically.
-              </div>
-            ) : (
-              <div className="divide-y divide-white/8">
-                {auditLogs.slice(0, 6).map((log) => (
-                  <div key={log.logId} className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                    <div>
-                      <p className="text-xs sm:text-sm text-white font-medium">{log.summary}</p>
-                      <p className="text-[11px] font-mono tabular-nums text-sky-200/55">
-                        {log.action} · {log.adminEmail}
-                      </p>
-                    </div>
-                    <span className="text-[11px] font-mono tabular-nums text-sky-200/60 shrink-0">
-                      {formatDateTime(log.createdAt)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
+            <button
+              type="button"
+              disabled={purgingApproved}
+              onClick={handlePurgeApproved}
+              className="min-h-[44px] px-4 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 shrink-0 whitespace-nowrap transition-colors disabled:opacity-50"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>
+                {purgingApproved
+                  ? 'স্পেস খালি করা হচ্ছে...'
+                  : 'ডাটাবেস স্পেস খালি করুন (Clean Space)'}
+              </span>
+            </button>
           </div>
         </div>
       )}
@@ -2248,70 +2161,6 @@ export function AdminPanel({
         </div>
       )}
 
-      {/* 5. COMPLETED TASK RECORDS */}
-      {activeTab === 'completed' && (
-        <div className="space-y-4">
-          <div className="relative max-w-sm">
-            <Search className="w-4 h-4 text-sky-200/50 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="search"
-              value={completedSearch}
-              onChange={(e) => setCompletedSearch(e.target.value)}
-              placeholder="Search task code, title, member..."
-              className="w-full min-h-[42px] pl-10 pr-3 rounded-xl bg-[#0D1730] border border-white/12 text-xs sm:text-sm text-white"
-            />
-          </div>
-
-          <div className="rounded-2xl bg-[#0D1730]/95 border border-white/10 divide-y divide-white/8 overflow-hidden">
-            {completedRecords.length === 0 ? (
-              <div className="p-10 text-center text-sm text-sky-200/70">
-                No approved task completions recorded yet.
-              </div>
-            ) : (
-              completedRecords.map((rec) => {
-                const recMember = userByUid.get(rec.userId);
-                return (
-                <div
-                  key={rec.transactionId}
-                  className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="flex items-start gap-3 min-w-0">
-                    <AvatarDisplay
-                      photoAssetId={recMember?.photoAssetId}
-                      fullName={rec.memberName}
-                      sizeClass="w-10 h-10 text-xs"
-                      zoomable
-                    />
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-white">
-                        {rec.taskTitle}{' '}
-                        <span className="font-mono tabular-nums text-xs text-sky-200/70">
-                          ({rec.taskCode})
-                        </span>
-                      </p>
-                      <p className="text-xs text-sky-200/65 font-mono tabular-nums">
-                        <button
-                          type="button"
-                          onClick={() => recMember && setInspectedMember(recMember)}
-                          className="text-teal-300 hover:underline font-semibold"
-                        >
-                          {rec.memberId} · {rec.memberName}
-                        </button>{' '}
-                        · Credited {formatDateTime(rec.approvedAt)}
-                      </p>
-                    </div>
-                  </div>
-                  <span className="font-mono tabular-nums font-bold text-teal-300 text-sm shrink-0">
-                    +{formatBdt(rec.rewardAmount)}
-                  </span>
-                </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
-
       {/* 6. WITHDRAWAL REQUESTS & PAYOUT PROCESSING */}
       {activeTab === 'withdrawals' && (
         <div className="space-y-4">
@@ -2476,102 +2325,11 @@ export function AdminPanel({
         </div>
       )}
 
-      {/* 8. PASSWORD CHANGE REQUESTS */}
-      {activeTab === 'passwords' && (
-        <div className="rounded-2xl bg-[#0D1730]/95 border border-white/10 divide-y divide-white/8 overflow-hidden">
-          {passwordRequests.length === 0 ? (
-            <div className="p-10 text-center text-sm text-sky-200/70">
-              No member password change requests submitted.
-            </div>
-          ) : (
-            passwordRequests.map((req) => (
-              <div key={req.requestId} className="p-5 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
-                    <p className="text-xs font-mono tabular-nums text-sky-200/70">
-                      {req.memberId} · {req.memberName} · {req.memberEmail} ({req.authProvider})
-                    </p>
-                    <p className="text-sm font-semibold text-white mt-0.5">Reason: {req.reason}</p>
-                    <p className="text-[11px] font-mono tabular-nums text-sky-200/55">
-                      Requested {formatDateTime(req.createdAt)}
-                    </p>
-                  </div>
-
-                  <span className="text-xs font-semibold capitalize text-teal-300">
-                    Status: {req.status}
-                  </span>
-                </div>
-
-                {req.status === 'pending' && (
-                  <div className="flex flex-col sm:flex-row gap-2 pt-2">
-                    <input
-                      type="text"
-                      maxLength={MAX_REASON_LENGTH}
-                      value={pcrNotes[req.requestId] || ''}
-                      onChange={(e) =>
-                        setPcrNotes((prev) => ({ ...prev, [req.requestId]: e.target.value }))
-                      }
-                      placeholder="Optional Admin decision note..."
-                      className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#070E20] border border-white/15 text-xs text-white"
-                    />
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        disabled={busyId === req.requestId}
-                        onClick={() => handleReviewPasswordRequest(req.requestId, 'approved')}
-                        className="min-h-[42px] px-4 rounded-xl bg-teal-500 text-slate-950 text-xs font-semibold"
-                      >
-                        Approve
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === req.requestId}
-                        onClick={() => handleReviewPasswordRequest(req.requestId, 'rejected')}
-                        className="min-h-[42px] px-4 rounded-xl bg-rose-500/15 text-rose-300 text-xs font-semibold"
-                      >
-                        Reject
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
-      {/* 9. AUDIT LOG */}
-      {activeTab === 'audit' && (
-        <div className="rounded-2xl bg-[#0D1730]/95 border border-white/10 divide-y divide-white/8 overflow-hidden">
-          {auditLogs.length === 0 ? (
-            <div className="p-10 text-center text-sm text-sky-200/70">No audit records yet.</div>
-          ) : (
-            auditLogs.map((log) => (
-              <div
-                key={log.logId}
-                className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-              >
-                <div>
-                  <p className="text-sm font-medium text-white">{log.summary}</p>
-                  <p className="text-xs font-mono tabular-nums text-sky-200/60 mt-0.5">
-                    {log.action} · Target {log.targetType}/{log.targetId} · {log.adminEmail}
-                  </p>
-                </div>
-                <span className="text-xs font-mono tabular-nums text-sky-200/65 shrink-0">
-                  {formatDateTime(log.createdAt)}
-                </span>
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
       {/* 10. BEST 10 MONTHLY LEADERBOARD MANAGEMENT */}
       {activeTab === 'best_10' && (
         <AdminBest10Section
           users={users}
           transactions={transactions}
-          auditLogs={auditLogs}
           onBanner={setBanner}
         />
       )}
