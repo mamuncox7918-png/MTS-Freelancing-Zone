@@ -41,6 +41,9 @@ import {
   formatBdt,
   formatDateTime,
   formatShortDate,
+  getTaskRemainingTime,
+  isTaskActiveAndAvailable,
+  isTaskExpired,
   toMillis,
   uploadCompressedMedia,
 } from '../lib/api';
@@ -123,7 +126,10 @@ export function MemberDashboardView({
       setMarkingNotifId(null);
     }
   };
-  const activeTasksCount = useMemo(() => tasks.filter((t) => t.isActive).length, [tasks]);
+  const activeTasksCount = useMemo(
+    () => tasks.filter((t) => isTaskActiveAndAvailable(t)).length,
+    [tasks]
+  );
   const pendingProofCount = useMemo(
     () => submissions.filter((s) => s.status === 'pending').length,
     [submissions]
@@ -142,7 +148,7 @@ export function MemberDashboardView({
     return tasks
       .filter(
         (t) =>
-          t.isActive &&
+          isTaskActiveAndAvailable(t) &&
           !blockedTaskIds.has(t.taskId) &&
           !rewardSummary.completedTaskIds.has(t.taskId) &&
           !rewardSummary.completedTaskCodes.has(t.taskCode)
@@ -429,29 +435,35 @@ export function MemberDashboardView({
             </div>
           ) : (
             <div className="divide-y divide-white/8">
-              {openTasksPreview.map((task) => (
-                <button
-                  key={task.taskId}
-                  type="button"
-                  onClick={() => onNavigate('tasks')}
-                  className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.03] transition-colors min-h-[64px]"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-white truncate">{task.title}</p>
-                    <p className="text-xs text-sky-200/65 mt-0.5 truncate">
-                      <span className="font-mono tabular-nums">{task.taskCode}</span>
-                      <span aria-hidden="true"> · </span>
-                      <span>{task.instructions}</span>
-                    </p>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <p className="text-sm font-bold font-mono tabular-nums text-teal-300">
-                      +{formatBdt(task.rewardAmount)}
-                    </p>
-                    <p className="text-[11px] text-sky-200/60 mt-0.5">Start task</p>
-                  </div>
-                </button>
-              ))}
+              {openTasksPreview.map((task) => {
+                const rem = getTaskRemainingTime(task);
+                return (
+                  <button
+                    key={task.taskId}
+                    type="button"
+                    onClick={() => onNavigate('tasks')}
+                    className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.03] transition-colors min-h-[64px]"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-white truncate">{task.title}</p>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-xs text-sky-200/65">
+                        <span className="font-mono tabular-nums">{task.taskCode}</span>
+                        <span aria-hidden="true"> · </span>
+                        <span className="inline-flex items-center gap-1 text-amber-300 font-sans text-[11px] font-medium bg-amber-400/10 px-1.5 py-0.5 rounded">
+                          <Clock className="w-3 h-3" />
+                          {rem.formatted}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="text-sm font-bold font-mono tabular-nums text-teal-300">
+                        +{formatBdt(task.rewardAmount)}
+                      </p>
+                      <p className="text-[11px] text-sky-200/60 mt-0.5">Start task</p>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
         </section>
@@ -560,7 +572,7 @@ export function MemberTasksView({
   const activeTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return tasks
-      .filter((t) => t.isActive)
+      .filter((t) => isTaskActiveAndAvailable(t))
       .filter(
         (t) =>
           !q ||
@@ -592,6 +604,13 @@ export function MemberTasksView({
   const handleSubmitProof = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTask) return;
+    if (isTaskExpired(selectedTask)) {
+      setFeedback({
+        type: 'error',
+        text: 'এই কাজটির ৪৮ ঘণ্টার মেয়াদ শেষ হয়ে গেছে এবং এটি ডিজেবল হয়ে গেছে। অন্য কোনো কাজ বেছে নিন।',
+      });
+      return;
+    }
     if (!proofFile) {
       setFeedback({ type: 'error', text: 'Select a screenshot showing your completed task work.' });
       return;
@@ -693,6 +712,8 @@ export function MemberTasksView({
             const isPending = !isApproved && latestSub?.status === 'pending';
             const isRejected = !isApproved && latestSub?.status === 'rejected';
 
+            const remTime = getTaskRemainingTime(task);
+
             return (
               <article
                 key={task.taskId}
@@ -701,12 +722,17 @@ export function MemberTasksView({
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="text-xs text-sky-200/65 font-mono tabular-nums">
-                        {task.taskCode}
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-sky-200/65 font-mono tabular-nums">
+                        <span>{task.taskCode}</span>
                         <span aria-hidden="true"> · </span>
                         <span>Posted {formatShortDate(task.createdAt)}</span>
-                      </p>
-                      <h2 className="text-base sm:text-lg font-bold text-white mt-0.5 leading-snug">
+                        <span aria-hidden="true"> · </span>
+                        <span className="inline-flex items-center gap-1 text-amber-300 bg-amber-400/10 border border-amber-400/20 px-2 py-0.5 rounded-md font-sans font-medium text-[11px]">
+                          <Clock className="w-3 h-3 shrink-0" />
+                          {remTime.formatted} (মেয়াদ: ৪৮ ঘণ্টা)
+                        </span>
+                      </div>
+                      <h2 className="text-base sm:text-lg font-bold text-white mt-1 leading-snug">
                         {task.title}
                       </h2>
                     </div>
@@ -787,6 +813,23 @@ export function MemberTasksView({
                   {selectedTask.taskCode} · Reward {formatBdt(selectedTask.rewardAmount)}
                 </p>
                 <h2 className="text-lg font-bold text-white mt-0.5">{selectedTask.title}</h2>
+                {(() => {
+                  const rem = getTaskRemainingTime(selectedTask);
+                  return (
+                    <p
+                      className={`text-xs mt-1.5 flex items-center gap-1.5 font-medium ${
+                        rem.isExpired ? 'text-rose-400' : 'text-amber-300'
+                      }`}
+                    >
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {rem.isExpired
+                          ? 'এই কাজটির ৪৮ ঘণ্টার মেয়াদ শেষ হয়ে গেছে (ডিজেবল)'
+                          : `বাকি সময়: ${rem.formatted} (টাস্কটি ৪৮ ঘণ্টার জন্য সক্রিয়)`}
+                      </span>
+                    </p>
+                  );
+                })()}
               </div>
               <button
                 type="button"

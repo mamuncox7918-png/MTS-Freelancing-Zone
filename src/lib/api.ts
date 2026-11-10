@@ -277,3 +277,49 @@ export function formatShortDate(ts: unknown): string {
     year: 'numeric',
   }).format(new Date(ms));
 }
+
+export const TASK_DURATION_HOURS = 48;
+export const TASK_DURATION_MS = TASK_DURATION_HOURS * 60 * 60 * 1000; // 172,800,000 ms
+
+export function isTaskExpired(
+  task: { createdAt?: unknown } | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!task || !task.createdAt) return false;
+  const createdMs = toMillis(task.createdAt);
+  if (!createdMs) return false;
+  return nowMs - createdMs >= TASK_DURATION_MS;
+}
+
+export function isTaskActiveAndAvailable(
+  task: { isActive?: boolean; createdAt?: unknown } | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!task || !task.isActive) return false;
+  return !isTaskExpired(task, nowMs);
+}
+
+export function getTaskRemainingTime(
+  task: { createdAt?: unknown } | null | undefined,
+  nowMs: number = Date.now()
+): { isExpired: boolean; remainingMs: number; formatted: string } {
+  if (!task || !task.createdAt) {
+    return { isExpired: false, remainingMs: TASK_DURATION_MS, formatted: '৪৮ ঘণ্টা বাকি' };
+  }
+  const createdMs = toMillis(task.createdAt);
+  if (!createdMs) {
+    return { isExpired: false, remainingMs: TASK_DURATION_MS, formatted: '৪৮ ঘণ্টা বাকি' };
+  }
+  const elapsed = nowMs - createdMs;
+  const remainingMs = Math.max(0, TASK_DURATION_MS - elapsed);
+  if (remainingMs <= 0) {
+    return { isExpired: true, remainingMs: 0, formatted: 'মেয়াদ শেষ (Expired)' };
+  }
+  const totalMinutes = Math.floor(remainingMs / (60 * 1000));
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours > 0) {
+    return { isExpired: false, remainingMs, formatted: `${hours} ঘণ্টা ${minutes} মিনিট বাকি` };
+  }
+  return { isExpired: false, remainingMs, formatted: `${minutes} মিনিট বাকি` };
+}

@@ -16,7 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { db, OperationType, handleFirestoreError } from '../lib/firebase';
-import { apiRequest, formatBdt, formatDateTime, formatShortDate, toMillis } from '../lib/api';
+import { apiRequest, formatBdt, formatDateTime, formatShortDate, isTaskActiveAndAvailable, toMillis } from '../lib/api';
 import { AvatarDisplay, ProofScreenshotViewer } from './MediaView';
 import {
   CustomTaskAssistantStatus,
@@ -164,7 +164,7 @@ export function AssistantAdminPanel({
     const uninspectedCustomTasks = customTasks.filter(
       (c) => c.status === 'pending' && c.assistantStatus === 'unreviewed'
     ).length;
-    const activeTasks = tasks.filter((t) => t.isActive).length;
+    const activeTasks = tasks.filter((t) => isTaskActiveAndAvailable(t)).length;
 
     return {
       pendingProofs,

@@ -522,6 +522,12 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       if (!taskSnap.exists() || taskSnap.data().isActive !== true) {
         throw new Error('This task is no longer active.');
       }
+      const taskCreatedMs = extractTimestampMs(taskSnap.data().createdAt);
+      if (taskCreatedMs && Date.now() - taskCreatedMs >= 48 * 60 * 60 * 1000) {
+        throw new Error(
+          'এই কাজটির ৪৮ ঘণ্টার মেয়াদ শেষ হয়ে গেছে এবং এটি ডিজেবল হয়ে গেছে (This task has expired after 48 hours).'
+        );
+      }
 
       const profileData = userSnap.data();
       const taskData = taskSnap.data();

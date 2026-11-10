@@ -6,6 +6,7 @@ import {
   Edit3,
   ExternalLink,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
@@ -16,7 +17,16 @@ import {
   XCircle,
 } from 'lucide-react';
 import { db, OperationType, handleFirestoreError } from '../lib/firebase';
-import { apiRequest, formatBdt, formatDateTime, formatShortDate, toMillis } from '../lib/api';
+import {
+  apiRequest,
+  formatBdt,
+  formatDateTime,
+  formatShortDate,
+  getTaskRemainingTime,
+  isTaskActiveAndAvailable,
+  isTaskExpired,
+  toMillis,
+} from '../lib/api';
 import {
   computeMonthlyLeaderboardFromTransactions,
   getDhakaMonthBounds,
@@ -327,7 +337,8 @@ export function AdminPanel({
     ).length;
     const pendingMembers = membersOnly.filter((u) => u.status === 'pending').length;
     const approvedMembers = membersOnly.filter((u) => u.status === 'approved').length;
-    const activeTasks = tasks.filter((t) => t.isActive).length;
+    const activeTasks = tasks.filter((t) => isTaskActiveAndAvailable(t)).length;
+    const expiredTasks = tasks.filter((t) => isTaskExpired(t)).length;
     const pendingProofs = submissions.filter((s) => s.status === 'pending').length;
     const approvedProofs = transactionsLoaded
       ? unreversedRewards.rewards.filter((t) => t.type === 'task_reward').length
@@ -361,6 +372,7 @@ export function AdminPanel({
       pendingMembers,
       approvedMembers,
       activeTasks,
+      expiredTasks,
       pendingProofs,
       approvedProofs,
       pendingCustomTasks,
@@ -480,6 +492,20 @@ export function AdminPanel({
     setTaskReward(String(task.rewardAmount));
     setTaskActive(task.isActive);
     setTaskModalOpen(true);
+  };
+
+  const handleRepublishTask = (task: TaskItem) => {
+    setEditingTask(null);
+    setTaskTitle(task.title);
+    setTaskInstructions(task.instructions);
+    setTaskLink(task.externalLink);
+    setTaskReward(String(task.rewardAmount));
+    setTaskActive(true);
+    setTaskModalOpen(true);
+    setBanner({
+      type: 'success',
+      text: `"${task.title}" কাজটি নতুন করে ৪৮ ঘণ্টার জন্য প্রকাশ করতে নিচে ফর্মটি Save করুন।`,
+    });
   };
 
   const handleSaveTask = async (e: React.FormEvent) => {
@@ -1304,6 +1330,42 @@ export function AdminPanel({
       {/* 3. TASK MANAGEMENT */}
       {activeTab === 'tasks' && (
         <div className="space-y-4">
+          <div className="rounded-2xl bg-[#0D1730]/90 border border-white/10 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-bold text-white">Official Tasks Management</h2>
+                <span className="text-xs bg-teal-500/15 border border-teal-400/30 text-teal-300 font-semibold px-2 py-0.5 rounded-md">
+                  ৪৮ ঘণ্টা অটো-ডিজেবল নীতি
+                </span>
+              </div>
+              <p className="text-xs text-sky-200/70 mt-1 leading-relaxed">
+                প্রতিটি কাজ পোস্টের পর মেম্বারদের জন্য ৪৮ ঘণ্টা সক্রিয় থাকে এবং ৪৮ ঘণ্টা পর স্বয়ংক্রিয়ভাবে ডিজেবল হয়ে যায়।
+              </p>
+              <div className="flex flex-wrap items-center gap-3 mt-2 text-xs font-mono">
+                <span className="text-sky-200/60">
+                  মোট টাস্ক: <strong className="text-white font-sans">{tasks.length}</strong>
+                </span>
+                <span className="text-sky-200/60">·</span>
+                <span className="text-emerald-400 font-sans">
+                  সক্রিয় (৪৮ ঘণ্টার মধ্যে): <strong>{stats.activeTasks}</strong>
+                </span>
+                <span className="text-sky-200/60">·</span>
+                <span className="text-amber-400 font-sans">
+                  মেয়াদ শেষ (ডিজেবল): <strong>{stats.expiredTasks}</strong>
+                </span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={openCreateTask}
+              className="min-h-[44px] px-4 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Create New Task</span>
+            </button>
+          </div>
+
           {tasks.length === 0 ? (
             <div className="rounded-2xl bg-[#0D1730]/90 border border-white/10 p-10 text-center space-y-3">
               <p className="text-base font-semibold text-white">No tasks created yet</p>
@@ -1317,61 +1379,88 @@ export function AdminPanel({
             </div>
           ) : (
             <div className="rounded-2xl bg-[#0D1730]/95 border border-white/10 divide-y divide-white/8 overflow-hidden">
-              {tasks.map((task) => (
-                <div
-                  key={task.taskId}
-                  className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2 text-xs font-mono tabular-nums">
-                      <span className="text-teal-300 font-semibold">{task.taskCode}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className={task.isActive ? 'text-emerald-400' : 'text-sky-200/50'}>
-                        {task.isActive ? 'Active' : 'Inactive'}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-sky-200/60">{formatShortDate(task.createdAt)}</span>
+              {tasks.map((task) => {
+                const rem = getTaskRemainingTime(task);
+                const expired = isTaskExpired(task);
+                return (
+                  <div
+                    key={task.taskId}
+                    className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums">
+                        <span className="text-teal-300 font-semibold">{task.taskCode}</span>
+                        <span aria-hidden="true">·</span>
+                        {expired ? (
+                          <span className="text-amber-300 bg-amber-400/10 border border-amber-400/25 px-2 py-0.5 rounded text-[11px] font-sans font-semibold inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-amber-400" />
+                            মেয়াদ শেষ (Expired - 48h over)
+                          </span>
+                        ) : task.isActive ? (
+                          <span className="text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 rounded text-[11px] font-sans font-semibold inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-emerald-400" />
+                            Active · {rem.formatted}
+                          </span>
+                        ) : (
+                          <span className="text-sky-200/50 bg-white/5 px-2 py-0.5 rounded text-[11px] font-sans">
+                            Inactive (বন্ধ)
+                          </span>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span className="text-sky-200/60 font-sans">পোস্ট: {formatShortDate(task.createdAt)}</span>
+                      </div>
+                      <h3 className="text-base font-bold text-white">{task.title}</h3>
+                      <p className="text-xs text-sky-200/75 line-clamp-2">{task.instructions}</p>
+                      <a
+                        href={task.externalLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-teal-300 hover:underline"
+                      >
+                        <span className="truncate max-w-xs">{task.externalLink}</span>
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </a>
                     </div>
-                    <h3 className="text-base font-bold text-white">{task.title}</h3>
-                    <p className="text-xs text-sky-200/75 line-clamp-2">{task.instructions}</p>
-                    <a
-                      href={task.externalLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs text-teal-300 hover:underline"
-                    >
-                      <span className="truncate max-w-xs">{task.externalLink}</span>
-                      <ExternalLink className="w-3 h-3 shrink-0" />
-                    </a>
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                    <span className="text-lg font-bold font-mono tabular-nums text-white mr-2">
-                      {formatBdt(task.rewardAmount)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => openEditTask(task)}
-                      className="min-h-[40px] px-3 rounded-xl bg-white/8 hover:bg-white/12 text-xs font-medium text-white inline-flex items-center gap-1.5"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      <span>Edit</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyId === task.taskId}
-                      onClick={() => handleToggleTaskStatus(task)}
-                      className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold ${
-                        task.isActive
-                          ? 'bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
-                          : 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
-                      }`}
-                    >
-                      {task.isActive ? 'Deactivate' : 'Activate'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                      <span className="text-lg font-bold font-mono tabular-nums text-white mr-2">
+                        {formatBdt(task.rewardAmount)}
+                      </span>
+                      {expired && (
+                        <button
+                          type="button"
+                          onClick={() => handleRepublishTask(task)}
+                          className="min-h-[40px] px-3.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                          title="এই কাজটিকে নতুন করে ৪৮ ঘণ্টার জন্য প্রকাশ করুন"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>পুনরায় ৪৮ ঘণ্টা চালু করুন</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openEditTask(task)}
+                        className="min-h-[40px] px-3 rounded-xl bg-white/8 hover:bg-white/12 text-xs font-medium text-white inline-flex items-center gap-1.5"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === task.taskId}
+                        onClick={() => handleToggleTaskStatus(task)}
+                        className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold ${
+                          task.isActive
+                            ? 'bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                            : 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                        }`}
+                      >
+                        {task.isActive ? 'Deactivate' : 'Activate'}
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -2355,6 +2444,13 @@ export function AdminPanel({
               >
                 <X className="w-5 h-5" />
               </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-teal-500/10 border border-teal-400/20 text-xs text-teal-200 flex items-start gap-2">
+              <Clock className="w-4 h-4 shrink-0 text-teal-300 mt-0.5" />
+              <span>
+                <strong>৪৮ ঘণ্টা অটো-ডিজেবল নীতি:</strong> প্রতিটি টাস্ক তৈরি বা প্রকাশ করার পর থেকে মেম্বারদের জন্য ঠিক ৪৮ ঘণ্টা সক্রিয় থাকবে এবং ৪৮ ঘণ্টা পর এটি স্বয়ংক্রিয়ভাবে ডিজেবল হয়ে যাবে।
+              </span>
             </div>
 
             <form onSubmit={handleSaveTask} className="space-y-4">

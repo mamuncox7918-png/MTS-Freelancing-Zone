@@ -487,6 +487,14 @@ async function startServer() {
           throw new HttpError(400, 'This task is no longer active.');
         }
 
+        const taskCreatedMs = extractTimestampMs(task.data.createdAt);
+        if (taskCreatedMs && Date.now() - taskCreatedMs >= 48 * 60 * 60 * 1000) {
+          throw new HttpError(
+            400,
+            'এই কাজটির ৪৮ ঘণ্টার মেয়াদ শেষ হয়ে গেছে এবং এটি ডিজেবল হয়ে গেছে (This task has expired after 48 hours).'
+          );
+        }
+
         const taskCodeStr = String(task.data.taskCode || '');
         if (taskCodeStr && rewardSummary.completedTaskCodes.has(taskCodeStr)) {
           throw new HttpError(409, 'You have already completed and received the reward for this task.');
