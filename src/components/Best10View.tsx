@@ -680,14 +680,14 @@ export function Best10View({
           aria-label="Positions 4 to 10"
           className="rounded-2xl bg-[#0D1730]/95 border border-white/10 overflow-hidden"
         >
-          <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between gap-3">
+          <div className="px-4 sm:px-5 py-4 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h2 className="text-sm sm:text-base font-bold text-white">Positions 4 – 10</h2>
-              <p className="text-xs text-sky-200/65">
+              <p className="text-xs text-sky-200/65 mt-0.5">
                 Approved monthly task earnings & Best 10 cash reward (৳100 for #4–#5 · ৳50 for #6–#10)
               </p>
             </div>
-            <span className="text-xs font-mono tabular-nums text-sky-200/70">
+            <span className="text-xs font-mono tabular-nums text-sky-200/70 whitespace-nowrap shrink-0">
               Showing {leaderboardRows.length} of Top 10
             </span>
           </div>
@@ -701,14 +701,20 @@ export function Best10View({
             <div className="divide-y divide-white/8">
               {rankFourToTen.map((row) => {
                 const isMe = row.userId === currentUserUid;
+                const statusLabel =
+                  row.rewardStatus === 'awarded'
+                    ? 'Added to Wallet ✓'
+                    : isSelectedFinalized
+                    ? 'Auto-Crediting'
+                    : 'Auto Month-End';
                 return (
                   <div
                     key={`${selectedMonthKey}_rank_${row.rank}`}
-                    className={`px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 ${
+                    className={`px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                       isMe ? 'bg-teal-500/[0.08]' : 'hover:bg-white/[0.02]'
                     }`}
                   >
-                    <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                    <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
                       <div className="w-9 h-9 rounded-xl bg-[#081024] border border-white/12 flex items-center justify-center font-mono tabular-nums text-xs sm:text-sm font-bold text-sky-100 shrink-0">
                         #{row.rank}
                       </div>
@@ -719,8 +725,8 @@ export function Best10View({
                         sizeClass="w-10 h-10 text-xs"
                       />
 
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 min-w-0">
                           <p className="text-sm font-semibold text-white truncate">
                             {row.displayName}
                           </p>
@@ -730,38 +736,35 @@ export function Best10View({
                             </span>
                           )}
                         </div>
-                        <p className="text-[11px] text-amber-200/90 truncate mt-0.5 inline-flex items-center gap-1">
-                          <Gift className="w-3 h-3 text-amber-300 shrink-0" />
-                          <span>
-                            {row.rank <= 5 ? 'Top 5 Reward' : 'Top 6–10 Reward'}:{' '}
-                            <strong className="font-mono tabular-nums text-amber-200">
-                              {formatBdt(row.monetaryValue)}
-                            </strong>
-                            {row.rewardStatus === 'awarded'
-                              ? ' · Added to Wallet ✓'
-                              : isSelectedFinalized
-                              ? ' · Auto-Crediting'
-                              : ' · Auto Month-End'}
+                        <p className="text-[11px] text-sky-200/70 truncate mt-0.5">
+                          {row.rank <= 5 ? 'Top 5 Reward Tier' : 'Top 6–10 Reward Tier'} ·{' '}
+                          <span
+                            className={
+                              row.rewardStatus === 'awarded'
+                                ? 'text-emerald-300 font-medium'
+                                : 'text-amber-200/90'
+                            }
+                          >
+                            {statusLabel}
                           </span>
                         </p>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0">
-                      <div className="rounded-xl bg-amber-400/12 border border-amber-400/35 px-2.5 py-1.5 text-center shrink-0">
-                        <p className="text-[10px] font-medium text-amber-200/80 leading-none">
-                          Reward
-                        </p>
-                        <p className="text-xs sm:text-sm font-bold font-mono tabular-nums text-amber-300 mt-0.5">
+                    <div className="flex items-center justify-between sm:justify-end gap-3 pl-12 sm:pl-0 shrink-0">
+                      <div className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400/12 border border-amber-400/35 px-3 py-1.5 shrink-0">
+                        <Gift className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                        <span className="text-[11px] font-medium text-amber-200/85">Reward</span>
+                        <span className="text-xs sm:text-sm font-bold font-mono tabular-nums text-amber-300">
                           +{formatBdt(row.monetaryValue)}
-                        </p>
+                        </span>
                       </div>
 
-                      <div className="text-right shrink-0">
+                      <div className="text-right shrink-0 sm:min-w-[84px]">
                         <p className="text-sm sm:text-base font-bold font-mono tabular-nums text-teal-300">
                           {formatBdt(row.eligibleEarnings)}
                         </p>
-                        <p className="text-[10px] text-sky-200/55">Eligible BDT</p>
+                        <p className="text-[10px] text-sky-200/60">Eligible BDT</p>
                       </div>
                     </div>
                   </div>
