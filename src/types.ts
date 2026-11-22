@@ -140,6 +140,7 @@ export interface MemberNotification {
 export type TransactionType =
   | 'task_reward'
   | 'custom_task_reward'
+  | 'leaderboard_reward'
   | 'earning_reversal'
   | 'withdrawal_request'
   | 'withdrawal_paid'

@@ -3,6 +3,8 @@ import {
   computeMonthlyLeaderboardFromTransactions,
   getDhakaMonthBounds,
   getDhakaMonthKey,
+  getEffectiveBest10RankReward,
+  getEndedDhakaMonthKeysToSettle,
   normalizeRewardConfigs,
   rankMonthlyMemberEarnings,
 } from './leaderboard';
@@ -291,4 +293,47 @@ export function runLeaderboardUnitTests() {
   assert.equal(normalizedRewards.length, 10);
   assert.equal(normalizedRewards[0].enabled, true);
   assert.equal(normalizedRewards[1].enabled, false);
+
+  // 5. Default Best 10 wallet cash rewards (1st-5th: ৳100, 6th-10th: ৳50) & auto-settle month filter
+  assert.equal(getEffectiveBest10RankReward(1).amount, 100);
+  assert.equal(getEffectiveBest10RankReward(5).amount, 100);
+  assert.equal(getEffectiveBest10RankReward(6).amount, 50);
+  assert.equal(getEffectiveBest10RankReward(10).amount, 50);
+  assert.equal(getEffectiveBest10RankReward(11).amount, 0);
+
+  // Override configured prize slots still respect custom monetaryValue, while disabled slot falls back to default tier
+  assert.equal(getEffectiveBest10RankReward(1, normalizedRewards).amount, 1000);
+  assert.equal(getEffectiveBest10RankReward(2, normalizedRewards).amount, 100);
+  assert.equal(getEffectiveBest10RankReward(6, normalizedRewards).amount, 50);
+
+  // Leaderboard calculation must ignore leaderboard_reward credits
+  const withPrizeTx: WalletTransaction[] = [
+    ...txs,
+    {
+      transactionId: 'tx_lb_2026-10_m_05',
+      userId: 'm_05',
+      memberId: 'MTS-100005',
+      type: 'leaderboard_reward',
+      amount: 10000,
+      feeAmount: 0,
+      netAmount: 10000,
+      direction: 'credit',
+      description: 'Prize payout must not inflate next ranking',
+      referenceId: '2026-10_05',
+      createdAt: '2026-10-20T00:00:00.000+06:00',
+    },
+  ];
+  const resWithPrize = computeMonthlyLeaderboardFromTransactions('2026-10', withPrizeTx, users);
+  assert.equal(resWithPrize.top10[0].userId, 'm_01');
+
+  // Auto-settle window: empty during 2026-11, returns ['2026-11'] starting 2026-12-01 00:00:00+06:00
+  assert.deepEqual(
+    getEndedDhakaMonthKeysToSettle(3, Date.parse('2026-11-21T12:00:00.000+06:00')),
+    []
+  );
+  assert.deepEqual(
+    getEndedDhakaMonthKeysToSettle(3, Date.parse('2026-12-01T00:00:00.000+06:00')),
+    ['2026-11']
+  );
 }
+

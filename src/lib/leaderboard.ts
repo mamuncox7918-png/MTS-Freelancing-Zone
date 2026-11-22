@@ -179,6 +179,49 @@ export function formatDhakaDateTime(ts: unknown): string {
   return `${month} ${day}, ${year}, ${hours12}:${minutes} ${ampm} BST`;
 }
 
+export const BEST10_TOP5_REWARD_BDT = 100;
+export const BEST10_TOP10_REWARD_BDT = 50;
+export const BEST10_AUTO_SETTLE_START_MONTH = '2026-11';
+
+export function getDefaultBest10RewardAmount(rank: number): number {
+  if (rank >= 1 && rank <= 5) return BEST10_TOP5_REWARD_BDT;
+  if (rank >= 6 && rank <= 10) return BEST10_TOP10_REWARD_BDT;
+  return 0;
+}
+
+export function getDefaultBest10RewardTitle(rank: number): string {
+  if (rank >= 1 && rank <= 5) return 'Best 10 Top 5 Reward';
+  if (rank >= 6 && rank <= 10) return 'Best 10 Top 10 Reward';
+  return '';
+}
+
+export function buildLeaderboardRewardTxId(monthKey: string, userId: string): string {
+  return `tx_lb_${monthKey}_${userId}`;
+}
+
+export function getPreviousDhakaMonthKey(epochMs: number = Date.now()): string {
+  const shifted = new Date(epochMs + DHAKA_UTC_OFFSET_MS);
+  const d = new Date(Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth() - 1, 1));
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+/**
+ * Returns ended Asia/Dhaka months strictly prior to current month and >= BEST10_AUTO_SETTLE_START_MONTH,
+ * ordered chronologically ascending (oldest -> newest).
+ */
+export function getEndedDhakaMonthKeysToSettle(
+  lookbackMonths = 3,
+  nowMs: number = Date.now()
+): string[] {
+  const currentKey = getDhakaMonthKey(nowMs);
+  const recentPast = getRecentDhakaMonthKeys(Math.max(1, lookbackMonths) + 1, nowMs).slice(1);
+  return recentPast
+    .filter((k) => k >= BEST10_AUTO_SETTLE_START_MONTH && k < currentKey)
+    .sort((a, b) => a.localeCompare(b));
+}
+
 export function buildMonthlyEntryId(monthKey: string, userId: string): string {
   return `${monthKey}_${userId}`;
 }
@@ -188,13 +231,43 @@ export function buildWinnerDocId(monthKey: string, rank: number): string {
 }
 
 export function createEmptyRewardConfigs(): LeaderboardRankRewardConfig[] {
-  return Array.from({ length: 10 }, (_, idx) => ({
-    rank: idx + 1,
-    prizeTitle: '',
-    prizeDescription: '',
-    monetaryValue: 0,
-    enabled: false,
-  }));
+  return Array.from({ length: 10 }, (_, idx) => {
+    const rank = idx + 1;
+    return {
+      rank,
+      prizeTitle: getDefaultBest10RewardTitle(rank),
+      prizeDescription: 'Monthly cash reward auto-credited to wallet at month end',
+      monetaryValue: getDefaultBest10RewardAmount(rank),
+      enabled: true,
+    };
+  });
+}
+
+export function getEffectiveBest10RankReward(
+  rank: number,
+  rewards?: LeaderboardRankRewardConfig[]
+): { amount: number; title: string; description: string } {
+  if (rank < 1 || rank > 10) {
+    return { amount: 0, title: '', description: '' };
+  }
+  const slot = Array.isArray(rewards) ? rewards.find((r) => r && Number(r.rank) === rank) : undefined;
+  const defaultAmount = getDefaultBest10RewardAmount(rank);
+  const defaultTitle = getDefaultBest10RewardTitle(rank);
+  const defaultDescription = 'Monthly cash reward auto-credited to wallet at month end';
+
+  if (slot && slot.enabled && Number(slot.monetaryValue) > 0) {
+    return {
+      amount: Math.round(Number(slot.monetaryValue)),
+      title: (slot.prizeTitle || '').trim() || defaultTitle,
+      description: (slot.prizeDescription || '').trim() || defaultDescription,
+    };
+  }
+
+  return {
+    amount: defaultAmount,
+    title: (slot && slot.enabled && (slot.prizeTitle || '').trim()) || defaultTitle,
+    description: (slot && (slot.prizeDescription || '').trim()) || defaultDescription,
+  };
 }
 
 export function normalizeRewardConfigs(raw: unknown): LeaderboardRankRewardConfig[] {

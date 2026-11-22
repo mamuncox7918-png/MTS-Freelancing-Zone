@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { Component, useEffect, useState } from 'react';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import React, { Component, useEffect, useRef, useState } from 'react';
+import { collection, doc, getDoc, getDocs, onSnapshot, query, where } from 'firebase/firestore';
 import {
   Award,
   FileCheck2,
@@ -28,7 +28,13 @@ import {
   OperationType,
   handleFirestoreError,
 } from './lib/firebase';
-import { formatBdt, toMillis } from './lib/api';
+import { apiRequest, formatBdt, toMillis } from './lib/api';
+import {
+  BEST10_AUTO_SETTLE_START_MONTH,
+  getDhakaMonthKey,
+  getEndedDhakaMonthKeysToSettle,
+  getPreviousDhakaMonthKey,
+} from './lib/leaderboard';
 import {
   AccountApprovalGate,
   AuthPortal,
@@ -124,6 +130,73 @@ function AdminOnlyWorkspace({
   onLogout: () => Promise<void>;
 }) {
   const [adminTab, setAdminTab] = useState<AdminTab>('overview');
+  const [dhakaMonthKey, setDhakaMonthKey] = useState<string>(() => getDhakaMonthKey());
+  const autoSettlingRef = useRef<boolean>(false);
+
+  // Detect Asia/Dhaka midnight month rollover even if Main Admin stays logged in
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const nextKey = getDhakaMonthKey();
+      setDhakaMonthKey((prev) => (prev !== nextKey ? nextKey : prev));
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Automatically settle & credit rewards for ended months (>= 2026-11) with minimal quota (1 cached check)
+  useEffect(() => {
+    if (profile.role !== 'admin') return;
+    const endedMonths = getEndedDhakaMonthKeysToSettle(2);
+    if (endedMonths.length === 0 || autoSettlingRef.current) return;
+
+    const unsetCacheKey = endedMonths.find((mKey) => {
+      try {
+        return window.localStorage.getItem(`mts_best10_settled_${mKey}`) !== '1';
+      } catch {
+        return true;
+      }
+    });
+    if (!unsetCacheKey) return;
+
+    let cancelled = false;
+    autoSettlingRef.current = true;
+
+    (async () => {
+      try {
+        let needsSettle = false;
+        for (const mKey of endedMonths) {
+          const pSnap = await getDoc(doc(db, 'leaderboardPeriods', mKey));
+          if (pSnap.exists() && pSnap.data()?.status === 'finalized') {
+            try {
+              window.localStorage.setItem(`mts_best10_settled_${mKey}`, '1');
+            } catch {
+              // Ignore storage quota issues
+            }
+          } else {
+            needsSettle = true;
+          }
+        }
+
+        if (needsSettle && !cancelled) {
+          await apiRequest('/api/admin/leaderboard/auto-settle', { method: 'POST' });
+          for (const mKey of endedMonths) {
+            try {
+              window.localStorage.setItem(`mts_best10_settled_${mKey}`, '1');
+            } catch {
+              // Ignore storage quota issues
+            }
+          }
+        }
+      } catch {
+        // Silent retry on next admin visit or month rollover
+      } finally {
+        autoSettlingRef.current = false;
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [profile.role, dhakaMonthKey]);
 
   const adminSidebarLinks: {
     id: AdminTab;
@@ -440,6 +513,71 @@ function MemberOnlyWorkspace({
   const [customTasks, setCustomTasks] = useState<CustomTaskSubmission[]>([]);
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>([]);
+  const [memberMonthKey, setMemberMonthKey] = useState<string>(() => getDhakaMonthKey());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const nextKey = getDhakaMonthKey();
+      setMemberMonthKey((prev) => (prev !== nextKey ? nextKey : prev));
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Automatically claim any finalized ended-month Best 10 reward owed to this member (>= 2026-11)
+  useEffect(() => {
+    if (profile.status !== 'approved' || profile.role !== 'member') return;
+    const prevMonthKey = getPreviousDhakaMonthKey();
+    if (prevMonthKey < BEST10_AUTO_SETTLE_START_MONTH) return;
+
+    const storageKey = `mts_best10_claimed_${prevMonthKey}_${profile.uid}`;
+    try {
+      if (window.localStorage.getItem(storageKey) === '1') return;
+    } catch {
+      // Ignore storage access errors
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const periodSnap = await getDoc(doc(db, 'leaderboardPeriods', prevMonthKey));
+        if (!periodSnap.exists() || periodSnap.data()?.status !== 'finalized') return;
+
+        const winSnap = await getDocs(
+          query(collection(db, 'leaderboardWinners'), where('monthKey', '==', prevMonthKey))
+        );
+        const myWinner = winSnap.docs
+          .map((d) => d.data() as { userId?: string; rewardStatus?: string })
+          .find((w) => w.userId === profile.uid);
+
+        if (!myWinner || myWinner.rewardStatus === 'awarded' || myWinner.rewardStatus === 'cancelled') {
+          try {
+            window.localStorage.setItem(storageKey, '1');
+          } catch {
+            // Ignore
+          }
+          return;
+        }
+
+        if (!cancelled) {
+          await apiRequest('/api/member/leaderboard/claim', {
+            method: 'POST',
+            body: { monthKey: prevMonthKey },
+          });
+          try {
+            window.localStorage.setItem(storageKey, '1');
+          } catch {
+            // Ignore
+          }
+        }
+      } catch {
+        // Retry automatically on next visit or Best 10 view
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [profile.status, profile.role, profile.uid, memberMonthKey]);
 
   const needsTasks = activeTab === 'home' || activeTab === 'tasks';
   const needsSubmissions =

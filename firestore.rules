@@ -14,6 +14,18 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidWinnerDocId(id) {
+      return id is string && id.size() == 10 && id.matches('^[0-9]{4}-(0[1-9]|1[0-2])_(0[1-9]|10)$');
+    }
+
+    function best10RewardAmountForWinner(wData) {
+      return (wData.monetaryValue is number && wData.monetaryValue > 0)
+        ? wData.monetaryValue
+        : ((wData.rank is number && wData.rank >= 1 && wData.rank <= 5)
+          ? 100
+          : ((wData.rank is number && wData.rank >= 6 && wData.rank <= 10) ? 50 : 0));
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -311,7 +323,7 @@ service cloud.firestore {
         isValidId(data.userId) &&
         data.memberId is string && data.memberId.size() >= 6 && data.memberId.size() <= 20 &&
         data.type is string && data.type.size() <= 30 && data.type in [
-          'task_reward', 'custom_task_reward', 'earning_reversal',
+          'task_reward', 'custom_task_reward', 'leaderboard_reward', 'earning_reversal',
           'withdrawal_request', 'withdrawal_paid', 'withdrawal_refund'
         ] &&
         data.amount is number && data.amount > 0 &&
@@ -504,9 +516,7 @@ service cloud.firestore {
           'prizeDescription', 'monetaryValue', 'rewardStatus', 'deliveredAt',
           'createdAt', 'updatedAt'
         ]) &&
-        isValidId(data.winnerId) &&
-        data.winnerId.size() == 10 &&
-        data.winnerId.matches('^[0-9]{4}-(0[1-9]|1[0-2])_(0[1-9]|10)$') &&
+        isValidWinnerDocId(data.winnerId) &&
         isValidMonthKeyString(data.monthKey) &&
         data.rank is number && data.rank >= 1 && data.rank <= 10 &&
         isValidId(data.userId) &&
@@ -535,8 +545,7 @@ service cloud.firestore {
           'winnerId', 'monthKey', 'rank', 'userId', 'memberId',
           'adminNote', 'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
-        isValidId(data.winnerId) &&
-        data.winnerId.size() == 10 &&
+        isValidWinnerDocId(data.winnerId) &&
         isValidMonthKeyString(data.monthKey) &&
         data.rank is number && data.rank >= 1 && data.rank <= 10 &&
         isValidId(data.userId) &&
@@ -684,6 +693,24 @@ service cloud.firestore {
             incoming().status == existing().status &&
             incoming().pendingSubmissionsCount == existing().pendingSubmissionsCount + 1 &&
             incoming().diff(existing()).affectedKeys().hasOnly(['pendingSubmissionsCount', 'updatedAt'])
+          ) ||
+          // Action 6: Approved member atomically claims finalized month-end Best 10 reward once
+          (
+            request.auth.uid == userId &&
+            existing().role == 'member' &&
+            existing().status == 'approved' &&
+            incoming().role == existing().role &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['totalEarnings', 'updatedAt']) &&
+            existsAfter(/databases/$(database)/documents/wallets/$(userId)) &&
+            ('lastCreditedSubmissionId' in getAfter(/databases/$(database)/documents/wallets/$(userId)).data) &&
+            isValidWinnerDocId(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId) &&
+            exists(/databases/$(database)/documents/leaderboardWinners/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)) &&
+            get(/databases/$(database)/documents/leaderboardWinners/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data.userId == userId &&
+            get(/databases/$(database)/documents/leaderboardWinners/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data.monthKey >= '2026-11' &&
+            get(/databases/$(database)/documents/leaderboardWinners/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data.rewardStatus in ['pending', 'approved'] &&
+            incoming().totalEarnings == existing().totalEarnings + best10RewardAmountForWinner(get(/databases/$(database)/documents/leaderboardWinners/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data) &&
+            getAfter(/databases/$(database)/documents/leaderboardWinners/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data.rewardStatus == 'awarded'
           )
         );
       allow delete: if false;
@@ -933,6 +960,24 @@ service cloud.firestore {
             (!('totalWithdrawalFees' in incoming()) || incoming().totalWithdrawalFees == 0) &&
             (!('reservedWithdrawals' in incoming()) || incoming().reservedWithdrawals == 0) &&
             (!('lastWithdrawalId' in incoming()) || incoming().lastWithdrawalId == '')
+          ) ||
+          (
+            request.auth.uid == userId &&
+            ('lastCreditedSubmissionId' in incoming()) &&
+            isValidWinnerDocId(incoming().lastCreditedSubmissionId) &&
+            incoming().totalWithdrawals == 0 &&
+            (!('totalWithdrawalFees' in incoming()) || incoming().totalWithdrawalFees == 0) &&
+            (!('reservedWithdrawals' in incoming()) || incoming().reservedWithdrawals == 0) &&
+            (!('lastWithdrawalId' in incoming()) || incoming().lastWithdrawalId == '') &&
+            exists(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)) &&
+            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.userId == userId &&
+            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey >= '2026-11' &&
+            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.rewardStatus in ['pending', 'approved'] &&
+            incoming().availableBalance == best10RewardAmountForWinner(get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data) &&
+            incoming().totalEarnings == incoming().availableBalance &&
+            !exists(/databases/$(database)/documents/transactions/$('tx_lb_' + get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey + '_' + userId)) &&
+            existsAfter(/databases/$(database)/documents/transactions/$('tx_lb_' + get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey + '_' + userId)) &&
+            getAfter(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.rewardStatus == 'awarded'
           )
         );
       allow update: if isSignedIn() && isValidMemberWallet(incoming()) && isValidId(userId) &&
@@ -976,6 +1021,24 @@ service cloud.firestore {
             !exists(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)) &&
             getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)).data.userId == request.auth.uid &&
             getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)).data.grossAmount == (existing().availableBalance - incoming().availableBalance)
+          ) ||
+          // Action 4: Atomic member Best 10 month-end reward self-claim verified via getAfter
+          (
+            request.auth.uid == userId &&
+            ('lastCreditedSubmissionId' in incoming()) &&
+            isValidWinnerDocId(incoming().lastCreditedSubmissionId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'availableBalance', 'totalEarnings', 'lastCreditedSubmissionId', 'updatedAt'
+            ]) &&
+            exists(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)) &&
+            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.userId == userId &&
+            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey >= '2026-11' &&
+            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.rewardStatus in ['pending', 'approved'] &&
+            incoming().availableBalance == existing().availableBalance + best10RewardAmountForWinner(get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data) &&
+            incoming().totalEarnings == existing().totalEarnings + best10RewardAmountForWinner(get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data) &&
+            !exists(/databases/$(database)/documents/transactions/$('tx_lb_' + get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey + '_' + userId)) &&
+            existsAfter(/databases/$(database)/documents/transactions/$('tx_lb_' + get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey + '_' + userId)) &&
+            getAfter(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.rewardStatus == 'awarded'
           )
         );
       allow delete: if false;
@@ -1009,6 +1072,29 @@ service cloud.firestore {
             !exists(/databases/$(database)/documents/withdrawals/$(incoming().referenceId)) &&
             getAfter(/databases/$(database)/documents/withdrawals/$(incoming().referenceId)).data.userId == request.auth.uid &&
             getAfter(/databases/$(database)/documents/withdrawals/$(incoming().referenceId)).data.grossAmount == incoming().amount
+          ) ||
+          (
+            incoming().userId == request.auth.uid &&
+            incoming().type == 'leaderboard_reward' &&
+            incoming().direction == 'credit' &&
+            incoming().feeAmount == 0 &&
+            incoming().netAmount == incoming().amount &&
+            ('taskCode' in incoming()) &&
+            isValidMonthKeyString(incoming().taskCode) &&
+            incoming().taskCode >= '2026-11' &&
+            transactionId == 'tx_lb_' + incoming().taskCode + '_' + request.auth.uid &&
+            isValidWinnerDocId(incoming().referenceId) &&
+            incoming().submissionId == incoming().referenceId &&
+            exists(/databases/$(database)/documents/leaderboardPeriods/$(incoming().taskCode)) &&
+            get(/databases/$(database)/documents/leaderboardPeriods/$(incoming().taskCode)).data.status == 'finalized' &&
+            exists(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)) &&
+            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)).data.userId == request.auth.uid &&
+            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)).data.monthKey == incoming().taskCode &&
+            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)).data.rewardStatus in ['pending', 'approved'] &&
+            incoming().amount == best10RewardAmountForWinner(get(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)).data) &&
+            getAfter(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)).data.rewardStatus == 'awarded' &&
+            existsAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.lastCreditedSubmissionId == incoming().referenceId
           )
         );
       allow update: if false;
@@ -1184,13 +1270,27 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         isAdmin();
-      allow update: if isVerifiedAdminAuth() && isValidId(winnerId) && isValidLeaderboardWinner(incoming()) &&
+      allow update: if isSignedIn() && isValidId(winnerId) && isValidLeaderboardWinner(incoming()) &&
         incoming().winnerId == winnerId &&
         (!('monthKey' in existing()) || incoming().monthKey == existing().monthKey) &&
         (!('rank' in existing()) || incoming().rank == existing().rank) &&
-        (('createdAt' in existing() && incoming().createdAt == existing().createdAt) || incoming().createdAt == request.time) &&
-        incoming().updatedAt == request.time &&
-        isAdmin();
+        (('createdAt' in existing() && incoming().createdAt == existing().createdAt) || (isAdmin() && incoming().createdAt == request.time)) &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            isValidWinnerDocId(winnerId) &&
+            request.auth.uid == existing().userId &&
+            existing().monthKey >= '2026-11' &&
+            existing().rewardStatus in ['pending', 'approved'] &&
+            incoming().rewardStatus == 'awarded' &&
+            incoming().deliveredAt.size() >= 10 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['rewardStatus', 'deliveredAt', 'updatedAt']) &&
+            !exists(/databases/$(database)/documents/transactions/$('tx_lb_' + existing().monthKey + '_' + request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/transactions/$('tx_lb_' + existing().monthKey + '_' + request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/transactions/$('tx_lb_' + existing().monthKey + '_' + request.auth.uid)).data.type == 'leaderboard_reward' &&
+            getAfter(/databases/$(database)/documents/transactions/$('tx_lb_' + existing().monthKey + '_' + request.auth.uid)).data.referenceId == winnerId
+          )
+        );
       allow delete: if isVerifiedAdminAuth() && isValidId(winnerId) && isAdmin();
     }
 

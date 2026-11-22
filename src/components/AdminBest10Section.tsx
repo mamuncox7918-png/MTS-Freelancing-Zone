@@ -21,6 +21,7 @@ import {
   formatDhakaDateTime,
   getDhakaMonthBounds,
   getDhakaMonthKey,
+  getEffectiveBest10RankReward,
   getRecentDhakaMonthKeys,
   normalizeRewardConfigs,
   sanitizeFirestoreId,
@@ -74,7 +75,7 @@ export function AdminBest10Section({
   const [rewardDrafts, setRewardDrafts] = useState<LeaderboardRankRewardConfig[]>(() =>
     createEmptyRewardConfigs()
   );
-  const [rewardsPublished, setRewardsPublished] = useState<boolean>(false);
+  const [rewardsPublished, setRewardsPublished] = useState<boolean>(true);
   const [announcementDate, setAnnouncementDate] = useState<string>('');
   const [rewardNote, setRewardNote] = useState<string>('');
 
@@ -166,7 +167,7 @@ export function AdminBest10Section({
       setRewardNote(activePeriod.rewardNote || '');
     } else {
       setRewardDrafts(createEmptyRewardConfigs());
-      setRewardsPublished(false);
+      setRewardsPublished(true);
       setAnnouncementDate('');
       setRewardNote('');
     }
@@ -371,7 +372,11 @@ export function AdminBest10Section({
     onBanner(null);
     setBusyAction('finalize');
     try {
-      const res = await apiRequest<{ winnerCount: number }>('/api/admin/leaderboard/finalize', {
+      const res = await apiRequest<{
+        winnerCount: number;
+        creditedCount?: number;
+        totalCreditedBdt?: number;
+      }>('/api/admin/leaderboard/finalize', {
         method: 'POST',
         body: {
           monthKey: selectedMonthKey,
@@ -382,14 +387,52 @@ export function AdminBest10Section({
       setFinalizeModalOpen(false);
       setFinalizeNote('');
       setSubTab('winners');
+      const creditedInfo =
+        res.creditedCount && res.creditedCount > 0
+          ? ` Credited ${formatBdt(res.totalCreditedBdt || 0)} across ${res.creditedCount} winner wallets.`
+          : '';
       onBanner({
         type: 'success',
-        text: `Finalized ${bounds.monthLabel} Best 10 leaderboard and locked ${res.winnerCount} archived winners.`,
+        text: `Finalized ${bounds.monthLabel} Best 10 leaderboard and locked ${res.winnerCount} archived winners.${creditedInfo}`,
       });
     } catch (err) {
       onBanner({
         type: 'error',
         text: err instanceof Error ? err.message : 'Failed to finalize monthly leaderboard.',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAutoSettleEndedMonths = async () => {
+    onBanner(null);
+    setBusyAction('auto_settle');
+    try {
+      const res = await apiRequest<{
+        settledMonths?: string[];
+        totalCreditedCount?: number;
+        totalCreditedBdt?: number;
+      }>('/api/admin/leaderboard/auto-settle', {
+        method: 'POST',
+      });
+      if (res.settledMonths && res.settledMonths.length > 0) {
+        onBanner({
+          type: 'success',
+          text: `Settled ${res.settledMonths.join(', ')} and auto-credited ${formatBdt(
+            res.totalCreditedBdt || 0
+          )} across ${res.totalCreditedCount || 0} winner wallets.`,
+        });
+      } else {
+        onBanner({
+          type: 'success',
+          text: 'All ended Best 10 months (from November 2026 onward) are already finalized and credited.',
+        });
+      }
+    } catch (err) {
+      onBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Could not auto-settle ended Best 10 months.',
       });
     } finally {
       setBusyAction(null);
@@ -563,6 +606,16 @@ export function AdminBest10Section({
 
             <button
               type="button"
+              disabled={busyAction === 'auto_settle'}
+              onClick={() => void handleAutoSettleEndedMonths()}
+              className="min-h-[42px] px-3.5 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/35 text-xs font-semibold text-teal-200 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Gift className="w-3.5 h-3.5" />
+              <span>{busyAction === 'auto_settle' ? 'Settling...' : 'Auto-Settle Ended Months'}</span>
+            </button>
+
+            <button
+              type="button"
               disabled={busyAction === 'finalize'}
               onClick={() => {
                 setFinalizeNote('');
@@ -571,7 +624,7 @@ export function AdminBest10Section({
               className="min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Lock className="w-3.5 h-3.5" />
-              <span>{isFinalized ? 'Re-Finalize Snapshot' : 'Finalize Month'}</span>
+              <span>{isFinalized ? 'Re-Finalize Snapshot' : 'Finalize & Credit Rewards'}</span>
             </button>
           </div>
         </div>
@@ -646,16 +699,16 @@ export function AdminBest10Section({
             </div>
 
             <div className="rounded-2xl bg-[#0D1730]/95 border border-white/10 p-4">
-              <p className="text-xs text-sky-200/70">Rewards Publication Status</p>
-              <p className="mt-1.5 text-lg font-bold text-amber-300">
-                {activePeriod?.rewardsPublished ? 'Published on Best 10' : 'Hidden / Not Published'}
+              <p className="text-xs text-sky-200/70">Monthly Auto-Reward Policy</p>
+              <p className="mt-1.5 text-sm sm:text-base font-bold text-amber-300">
+                1st–5th: ৳100 · 6th–10th: ৳50
               </p>
               <button
                 type="button"
                 onClick={() => setSubTab('rewards')}
                 className="mt-1 text-xs font-semibold text-teal-300 hover:underline"
               >
-                Configure 1st–10th Prizes →
+                Review / Customize 1st–10th Prizes →
               </button>
             </div>
           </div>
@@ -739,14 +792,14 @@ export function AdminBest10Section({
                             {row.approvedTaskCount} approved tasks · Reached{' '}
                             {formatDhakaDateTime(row.reachedAtMs)}
                           </p>
-                          {isTop10 && configuredSlot?.enabled && configuredSlot.prizeTitle && (
-                            <p className="text-[11px] text-amber-200/90 mt-0.5">
-                              Configured Prize: {configuredSlot.prizeTitle}
-                              {configuredSlot.monetaryValue > 0
-                                ? ` (${formatBdt(configuredSlot.monetaryValue)})`
-                                : ''}
-                            </p>
-                          )}
+                          {isTop10 && (() => {
+                            const eff = getEffectiveBest10RankReward(row.rank, activePeriod?.rewards);
+                            return (
+                              <p className="text-[11px] text-amber-200/95 font-medium mt-0.5">
+                                Month-End Auto Reward: {formatBdt(eff.amount)} ({eff.title})
+                              </p>
+                            );
+                          })()}
                         </div>
                       </div>
 
@@ -791,22 +844,34 @@ export function AdminBest10Section({
                 {bounds.monthLabel} Rewards Configuration (Ranks 1–10)
               </h2>
               <p className="text-xs text-sky-200/70 mt-0.5">
-                Only enabled prizes are shown to members, and only when “Publish Rewards” is turned
-                on. Unconfigured prizes are never shown.
+                Default Best 10 auto rewards: Ranks 1–5 earn ৳100 and Ranks 6–10 earn ৳50,
+                automatically credited to winners&apos; wallets when the month ends.
               </p>
             </div>
 
-            <label className="inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#070E20] border border-amber-400/35 cursor-pointer shrink-0">
-              <input
-                type="checkbox"
-                checked={rewardsPublished}
-                onChange={(e) => setRewardsPublished(e.target.checked)}
-                className="w-4 h-4 accent-teal-400"
-              />
-              <span className="text-xs sm:text-sm font-semibold text-white">
-                Publish Rewards on Best 10 Page
-              </span>
-            </label>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setRewardDrafts(createEmptyRewardConfigs());
+                  setRewardsPublished(true);
+                }}
+                className="min-h-[40px] px-3 rounded-xl bg-white/8 hover:bg-white/12 border border-white/15 text-xs font-semibold text-teal-200"
+              >
+                Reset Default (৳100 / ৳50)
+              </button>
+              <label className="inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#070E20] border border-amber-400/35 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={rewardsPublished}
+                  onChange={(e) => setRewardsPublished(e.target.checked)}
+                  className="w-4 h-4 accent-teal-400"
+                />
+                <span className="text-xs sm:text-sm font-semibold text-white">
+                  Publish Custom Note
+                </span>
+              </label>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1198,11 +1263,12 @@ export function AdminBest10Section({
 
             <p className="text-xs sm:text-sm text-sky-200/80 leading-relaxed">
               This will reconcile all verified wallet transactions for{' '}
-              <span className="font-semibold text-white">{bounds.monthLabel}</span> and lock{' '}
+              <span className="font-semibold text-white">{bounds.monthLabel}</span>, lock{' '}
               <span className="font-mono font-bold text-teal-300">
                 {computedLedger.top10.length}
               </span>{' '}
-              Top 10 winner records into the permanent monthly archive.
+              Top 10 winners, and automatically credit rewards (৳100 for Ranks 1–5 · ৳50 for Ranks
+              6–10) directly to each winner&apos;s wallet once (duplicate-protected).
             </p>
 
             <div>

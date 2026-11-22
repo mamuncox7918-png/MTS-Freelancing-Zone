@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import {
   AlertCircle,
   Archive,
   Award,
   Calendar,
+  CheckCircle2,
   Clock,
   Gift,
   Info,
@@ -14,10 +15,14 @@ import {
   Trophy,
 } from 'lucide-react';
 import { db, OperationType, handleFirestoreError } from '../lib/firebase';
-import { formatBdt } from '../lib/api';
+import { apiRequest, formatBdt } from '../lib/api';
 import {
+  BEST10_AUTO_SETTLE_START_MONTH,
+  BEST10_TOP10_REWARD_BDT,
+  BEST10_TOP5_REWARD_BDT,
   getDhakaMonthBounds,
   getDhakaMonthKey,
+  getEffectiveBest10RankReward,
   normalizeRewardConfigs,
   rankMonthlyMemberEarnings,
 } from '../lib/leaderboard';
@@ -171,35 +176,44 @@ export function Best10View({
     return normalizedRewards.filter((r) => r.enabled && r.prizeTitle.trim().length > 0);
   }, [activePeriod, normalizedRewards]);
 
-  const publishedRewardByRank = useMemo(() => {
-    const map = new Map<
-      number,
-      { prizeTitle: string; prizeDescription: string; monetaryValue: number }
-    >();
-    for (const r of publishedRewards) {
-      map.set(r.rank, {
-        prizeTitle: r.prizeTitle,
-        prizeDescription: r.prizeDescription,
-        monetaryValue: r.monetaryValue,
-      });
-    }
-    return map;
-  }, [publishedRewards]);
+  const claimAttemptedRef = useRef<Set<string>>(new Set());
+
+  // If viewing a finalized month (>= 2026-11) where current member won and reward isn't marked awarded yet, trigger claim
+  useEffect(() => {
+    if (!isSelectedFinalized || selectedMonthKey < BEST10_AUTO_SETTLE_START_MONTH) return;
+    const myWin = archivedWinners.find(
+      (w) =>
+        w.userId === currentUserUid &&
+        (w.rewardStatus === 'pending' || w.rewardStatus === 'approved')
+    );
+    if (!myWin) return;
+    if (claimAttemptedRef.current.has(myWin.winnerId)) return;
+    claimAttemptedRef.current.add(myWin.winnerId);
+
+    apiRequest('/api/member/leaderboard/claim', {
+      method: 'POST',
+      body: { monthKey: selectedMonthKey },
+    }).catch(() => undefined);
+  }, [isSelectedFinalized, selectedMonthKey, archivedWinners, currentUserUid]);
 
   // Ranked rows (positions 1..10) + current member's own standing
   const { leaderboardRows, myStanding } = useMemo(() => {
     if (isSelectedFinalized) {
       const rows: DisplayLeaderboardRow[] = archivedWinners.slice(0, 10).map((w) => {
-        const showPrize = Boolean(activePeriod?.rewardsPublished && w.prizeTitle);
+        const eff = getEffectiveBest10RankReward(w.rank, activePeriod?.rewards);
+        const monetaryValue =
+          Number(w.monetaryValue) > 0 ? Math.round(Number(w.monetaryValue)) : eff.amount;
+        const prizeTitle = (w.prizeTitle || '').trim() || eff.title;
+        const prizeDescription = (w.prizeDescription || '').trim() || eff.description;
         return {
           rank: w.rank,
           userId: w.userId,
           displayName: w.displayName || 'Member',
           photoAssetId: w.photoAssetId || '',
           eligibleEarnings: w.eligibleEarnings,
-          prizeTitle: showPrize ? w.prizeTitle : '',
-          prizeDescription: showPrize ? w.prizeDescription : '',
-          monetaryValue: showPrize ? w.monetaryValue : 0,
+          prizeTitle,
+          prizeDescription,
+          monetaryValue,
           rewardStatus: w.rewardStatus,
         };
       });
@@ -214,17 +228,17 @@ export function Best10View({
 
     const allRanked = rankMonthlyMemberEarnings(monthEntries);
     const mineFull = allRanked.find((r) => r.userId === currentUserUid) || null;
-    const top10 = allRanked.slice(0, 10).map((r) => {
-      const reward = publishedRewardByRank.get(r.rank);
+    const top10: DisplayLeaderboardRow[] = allRanked.slice(0, 10).map((r) => {
+      const eff = getEffectiveBest10RankReward(r.rank, activePeriod?.rewards);
       return {
         rank: r.rank,
         userId: r.userId,
         displayName: r.displayName || 'Member',
         photoAssetId: r.photoAssetId || '',
         eligibleEarnings: r.eligibleEarnings,
-        prizeTitle: reward?.prizeTitle || '',
-        prizeDescription: reward?.prizeDescription || '',
-        monetaryValue: reward?.monetaryValue || 0,
+        prizeTitle: eff.title,
+        prizeDescription: eff.description,
+        monetaryValue: eff.amount,
       };
     });
 
@@ -237,10 +251,9 @@ export function Best10View({
   }, [
     isSelectedFinalized,
     archivedWinners,
-    activePeriod?.rewardsPublished,
+    activePeriod?.rewards,
     monthEntries,
     currentUserUid,
-    publishedRewardByRank,
   ]);
 
   const timeUntilResetText = useMemo(() => {
@@ -427,6 +440,14 @@ export function Best10View({
                 <span className="font-mono tabular-nums font-semibold text-teal-300">
                   {formatBdt(myStanding.eligibleEarnings)}
                 </span>
+                {myStanding.rank <= 10 && (
+                  <>
+                    {' · '}
+                    <span className="font-semibold text-amber-300">
+                      Reward: {formatBdt(getEffectiveBest10RankReward(myStanding.rank, activePeriod?.rewards).amount)}
+                    </span>
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -444,65 +465,61 @@ export function Best10View({
         </div>
       )}
 
-      {/* Published Monthly Rewards Showcase (Displayed ONLY when published by Admin) */}
-      {publishedRewards.length > 0 && (
-        <section className="rounded-2xl bg-[#0D1730]/95 border border-amber-400/30 p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-amber-400/15 border border-amber-400/30 flex items-center justify-center text-amber-300 shrink-0">
-                <Gift className="w-4 h-4" />
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-white">
-                  {selectedBounds.monthLabel} Top 10 Rewards
-                </h2>
-                <p className="text-xs text-sky-200/70">
-                  Official monthly prizes configured by Administration
-                </p>
-              </div>
+      {/* Always-Visible Monthly Reward Policy Tiers (৳100 for 1st-5th, ৳50 for 6th-10th) */}
+      <section className="rounded-2xl bg-[#0D1730]/95 border border-amber-400/30 p-4 sm:p-5 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-amber-400/15 border border-amber-400/30 flex items-center justify-center text-amber-300 shrink-0">
+              <Gift className="w-4 h-4" />
             </div>
-            {activePeriod?.announcementDate && (
-              <span className="text-xs font-mono tabular-nums text-amber-200 bg-amber-400/10 border border-amber-400/25 px-3 py-1.5 rounded-lg shrink-0">
-                Announcement: {activePeriod.announcementDate}
-              </span>
-            )}
+            <div>
+              <h2 className="text-sm sm:text-base font-bold text-white">
+                {selectedBounds.monthLabel} Best 10 Auto Wallet Rewards
+              </h2>
+              <p className="text-xs text-sky-200/75">
+                মাস শেষ হওয়ার সাথে সাথে রিওয়ার্ড অটোমেটিক আপনার ওয়ালেট একাউন্টে যোগ হয়ে যাবে।
+              </p>
+            </div>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            {publishedRewards.map((slot) => (
-              <div
-                key={slot.rank}
-                className="rounded-xl bg-[#081024] border border-white/10 p-3.5 space-y-1.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-mono tabular-nums font-bold text-amber-300">
-                    Rank #{slot.rank}
-                  </span>
-                  {slot.monetaryValue > 0 && (
-                    <span className="text-xs font-mono tabular-nums font-semibold text-teal-300">
-                      {formatBdt(slot.monetaryValue)}
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs sm:text-sm font-semibold text-white leading-snug">
-                  {slot.prizeTitle}
-                </p>
-                {slot.prizeDescription && (
-                  <p className="text-[11px] text-sky-200/70 leading-relaxed">
-                    {slot.prizeDescription}
-                  </p>
-                )}
-              </div>
-            ))}
-          </div>
-
-          {activePeriod?.rewardNote && (
-            <p className="text-xs text-sky-200/75 pt-2 border-t border-white/10 leading-relaxed">
-              {activePeriod.rewardNote}
-            </p>
+          {activePeriod?.announcementDate && (
+            <span className="text-xs font-mono tabular-nums text-amber-200 bg-amber-400/10 border border-amber-400/25 px-3 py-1.5 rounded-lg shrink-0">
+              {activePeriod.announcementDate}
+            </span>
           )}
-        </section>
-      )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="rounded-xl bg-[#081024] border border-amber-400/30 p-3.5 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold text-amber-300">১ম থেকে ৫ম স্থান (Ranks #1 – #5)</p>
+              <p className="text-[11px] text-sky-200/70 mt-0.5">
+                Top 5 Monthly Achievers · Auto Wallet Credit
+              </p>
+            </div>
+            <span className="px-3 py-1.5 rounded-lg bg-amber-400/15 border border-amber-400/40 font-mono tabular-nums text-sm font-bold text-amber-200 shrink-0">
+              {formatBdt(BEST10_TOP5_REWARD_BDT)}
+            </span>
+          </div>
+
+          <div className="rounded-xl bg-[#081024] border border-teal-400/30 p-3.5 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold text-teal-300">৬ষ্ঠ থেকে ১০ম স্থান (Ranks #6 – #10)</p>
+              <p className="text-[11px] text-sky-200/70 mt-0.5">
+                Top 6–10 Monthly Achievers · Auto Wallet Credit
+              </p>
+            </div>
+            <span className="px-3 py-1.5 rounded-lg bg-teal-500/15 border border-teal-400/40 font-mono tabular-nums text-sm font-bold text-teal-200 shrink-0">
+              {formatBdt(BEST10_TOP10_REWARD_BDT)}
+            </span>
+          </div>
+        </div>
+
+        {activePeriod?.rewardNote && (
+          <p className="text-xs text-sky-200/75 pt-2 border-t border-white/10 leading-relaxed">
+            {activePeriod.rewardNote}
+          </p>
+        )}
+      </section>
 
       {/* Loading State */}
       {isLoading && (
@@ -624,15 +641,32 @@ export function Best10View({
                     </p>
                   </div>
 
-                  {entry.prizeTitle && (
-                    <div className="w-full rounded-xl bg-amber-400/10 border border-amber-400/25 px-3 py-2 text-xs text-amber-200 flex items-center justify-center gap-1.5">
+                  <div className="w-full rounded-xl bg-amber-400/12 border border-amber-400/35 px-3 py-2 text-xs flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-bold font-mono tabular-nums text-amber-200">
                       <Gift className="w-3.5 h-3.5 shrink-0 text-amber-300" />
-                      <span className="font-medium truncate">
-                        {entry.prizeTitle}
-                        {entry.monetaryValue > 0 ? ` (${formatBdt(entry.monetaryValue)})` : ''}
-                      </span>
-                    </div>
-                  )}
+                      <span>Reward: {formatBdt(entry.monetaryValue)}</span>
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 text-[10px] font-semibold whitespace-nowrap ${
+                        entry.rewardStatus === 'awarded'
+                          ? 'text-emerald-300'
+                          : entry.rewardStatus === 'cancelled'
+                          ? 'text-rose-300'
+                          : 'text-sky-200/80'
+                      }`}
+                    >
+                      {entry.rewardStatus === 'awarded' ? (
+                        <>
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          <span>Added to Wallet</span>
+                        </>
+                      ) : isSelectedFinalized ? (
+                        <span>{entry.rewardStatus === 'cancelled' ? 'Cancelled' : 'Auto-Crediting'}</span>
+                      ) : (
+                        <span>Auto Month-End</span>
+                      )}
+                    </span>
+                  </div>
                 </div>
               );
             })}
@@ -650,7 +684,7 @@ export function Best10View({
             <div>
               <h2 className="text-sm sm:text-base font-bold text-white">Positions 4 – 10</h2>
               <p className="text-xs text-sky-200/65">
-                Approved monthly task earnings in Bangladeshi Taka (৳)
+                Approved monthly task earnings & Best 10 cash reward (৳100 for #4–#5 · ৳50 for #6–#10)
               </p>
             </div>
             <span className="text-xs font-mono tabular-nums text-sky-200/70">
@@ -696,20 +730,39 @@ export function Best10View({
                             </span>
                           )}
                         </div>
-                        {row.prizeTitle && (
-                          <p className="text-[11px] text-amber-200/90 truncate mt-0.5">
-                            Prize: {row.prizeTitle}
-                            {row.monetaryValue > 0 ? ` (${formatBdt(row.monetaryValue)})` : ''}
-                          </p>
-                        )}
+                        <p className="text-[11px] text-amber-200/90 truncate mt-0.5 inline-flex items-center gap-1">
+                          <Gift className="w-3 h-3 text-amber-300 shrink-0" />
+                          <span>
+                            {row.rank <= 5 ? 'Top 5 Reward' : 'Top 6–10 Reward'}:{' '}
+                            <strong className="font-mono tabular-nums text-amber-200">
+                              {formatBdt(row.monetaryValue)}
+                            </strong>
+                            {row.rewardStatus === 'awarded'
+                              ? ' · Added to Wallet ✓'
+                              : isSelectedFinalized
+                              ? ' · Auto-Crediting'
+                              : ' · Auto Month-End'}
+                          </span>
+                        </p>
                       </div>
                     </div>
 
-                    <div className="text-right shrink-0">
-                      <p className="text-sm sm:text-base font-bold font-mono tabular-nums text-teal-300">
-                        {formatBdt(row.eligibleEarnings)}
-                      </p>
-                      <p className="text-[10px] text-sky-200/55">Eligible BDT</p>
+                    <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0">
+                      <div className="rounded-xl bg-amber-400/12 border border-amber-400/35 px-2.5 py-1.5 text-center shrink-0">
+                        <p className="text-[10px] font-medium text-amber-200/80 leading-none">
+                          Reward
+                        </p>
+                        <p className="text-xs sm:text-sm font-bold font-mono tabular-nums text-amber-300 mt-0.5">
+                          +{formatBdt(row.monetaryValue)}
+                        </p>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <p className="text-sm sm:text-base font-bold font-mono tabular-nums text-teal-300">
+                          {formatBdt(row.eligibleEarnings)}
+                        </p>
+                        <p className="text-[10px] text-sky-200/55">Eligible BDT</p>
+                      </div>
                     </div>
                   </div>
                 );

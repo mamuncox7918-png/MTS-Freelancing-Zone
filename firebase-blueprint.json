@@ -794,6 +794,7 @@
           "enum": [
             "task_reward",
             "custom_task_reward",
+            "leaderboard_reward",
             "earning_reversal",
             "withdrawal_request",
             "withdrawal_paid",

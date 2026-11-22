@@ -367,8 +367,8 @@ export function MemberDashboardView({
                 </span>
               </div>
               <p className="text-xs text-sky-200/75 mt-0.5 leading-relaxed">
-                Monthly Top Earners — live BDT ranking of the top 10 approved task earners this
-                month.
+                Monthly Top Earners — ১ম–৫ম স্থান: ৳100 · ৬ষ্ঠ–১০ম স্থান: ৳50 (মাস শেষে অটো ওয়ালেটে যোগ
+                হবে)।
               </p>
             </div>
           </div>
@@ -1743,7 +1743,10 @@ export function MemberWalletView({
     if (txFilter === 'all') return transactions;
     if (txFilter === 'task_reward') {
       return transactions.filter(
-        (t) => t.type === 'task_reward' || t.type === 'custom_task_reward'
+        (t) =>
+          t.type === 'task_reward' ||
+          t.type === 'custom_task_reward' ||
+          t.type === 'leaderboard_reward'
       );
     }
     if (txFilter === 'withdrawals') {
@@ -1868,6 +1871,8 @@ export function MemberWalletView({
                         ? 'Reward Credit'
                         : tx.type === 'custom_task_reward'
                         ? 'Custom Task Payment Credit'
+                        : tx.type === 'leaderboard_reward'
+                        ? 'Best 10 Monthly Reward'
                         : tx.type === 'earning_reversal'
                         ? 'Admin Earning Reversal'
                         : tx.type === 'withdrawal_request'

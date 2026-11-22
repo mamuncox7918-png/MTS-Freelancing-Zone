@@ -22,16 +22,24 @@ import {
   verifyFirebaseIdToken,
 } from './server/firestoreRest.ts';
 import {
+  BEST10_AUTO_SETTLE_START_MONTH,
+  buildLeaderboardRewardTxId,
   buildMonthlyEntryId,
   buildWinnerDocId,
   computeMonthlyLeaderboardFromTransactions,
   createEmptyRewardConfigs,
   extractTimestampMs,
+  getDefaultBest10RewardAmount,
+  getDhakaMonthBounds,
   getDhakaMonthKey,
+  getEffectiveBest10RankReward,
+  getEndedDhakaMonthKeysToSettle,
+  getPreviousDhakaMonthKey,
   getUnreversedRewardTransactions,
   isValidMonthKey,
   normalizeRewardConfigs,
   sanitizeFirestoreId,
+  sanitizeMemberCode,
 } from './src/lib/leaderboard.ts';
 import type { UserProfile, WalletTransaction } from './src/types.ts';
 
@@ -2540,7 +2548,7 @@ async function startServer() {
                 {
                   monthKey,
                   status: 'open',
-                  rewardsPublished: false,
+                  rewardsPublished: true,
                   announcementDate: '',
                   rewardNote: '',
                   rewards,
@@ -2957,7 +2965,438 @@ async function startServer() {
     }
   );
 
-  // 11D. Finalize Monthly Leaderboard & Lock Archived Winners Snapshot
+  async function finalizeAndCreditMonthServer(
+    targetMonthKey: string,
+    admin: VerifiedAuthUser,
+    txDocs: Array<{ data: WalletTransaction }>,
+    userDocs: Array<{ data: UserProfile }>
+  ): Promise<{ winnerCount: number; creditedCount: number; totalCreditedBdt: number }> {
+    const [existingPeriod, existingMonthEntries, existingWinners, existingNotes] =
+      await Promise.all([
+        getDocRest('leaderboardPeriods', targetMonthKey, admin.idToken),
+        queryByUserFieldRest('monthlyMemberEarnings', 'monthKey', targetMonthKey, admin.idToken),
+        queryByUserFieldRest('leaderboardWinners', 'monthKey', targetMonthKey, admin.idToken),
+        queryByUserFieldRest('leaderboardAdminNotes', 'monthKey', targetMonthKey, admin.idToken),
+      ]);
+
+    const computed = computeMonthlyLeaderboardFromTransactions(
+      targetMonthKey,
+      txDocs.map((d) => d.data),
+      userDocs.map((d) => d.data)
+    );
+    const bounds = getDhakaMonthBounds(targetMonthKey);
+
+    const rewards = existingPeriod
+      ? normalizeRewardConfigs(existingPeriod.data.rewards)
+      : createEmptyRewardConfigs();
+    const nowIso = new Date().toISOString();
+    const writes: RestWriteOperation[] = [];
+
+    // Sync monthlyMemberEarnings so live & finalized projections match 100%
+    const existingByEntryId = new Map(
+      existingMonthEntries.map((d) => [String(d.data.entryId), d])
+    );
+    const activeEntryIds = new Set<string>();
+    for (const stat of computed.allMemberStats) {
+      const entryId = buildMonthlyEntryId(targetMonthKey, stat.userId);
+      if (entryId.length > 128 || !VALID_ID_REGEX.test(entryId)) continue;
+      activeEntryIds.add(entryId);
+      const prev = existingByEntryId.get(entryId);
+      if (prev) {
+        writes.push(
+          buildReplaceUpdateWrite(
+            'monthlyMemberEarnings',
+            entryId,
+            {
+              entryId,
+              monthKey: targetMonthKey,
+              userId: stat.userId,
+              displayName: stat.displayName,
+              photoAssetId: stat.photoAssetId,
+              isEligibleMember: true,
+              eligibleEarnings: stat.eligibleEarnings,
+              approvedTaskCount: stat.approvedTaskCount,
+              reachedAtMs: stat.reachedAtMs,
+              lastTransactionId: stat.lastTransactionId,
+              lastSubmissionId: stat.lastSubmissionId,
+              createdAt: preserveTimestamp(prev.raw, 'createdAt'),
+            },
+            prev.updateTime
+          )
+        );
+      } else {
+        writes.push(
+          buildCreateWrite(
+            'monthlyMemberEarnings',
+            entryId,
+            {
+              entryId,
+              monthKey: targetMonthKey,
+              userId: stat.userId,
+              displayName: stat.displayName,
+              photoAssetId: stat.photoAssetId,
+              isEligibleMember: true,
+              eligibleEarnings: stat.eligibleEarnings,
+              approvedTaskCount: stat.approvedTaskCount,
+              reachedAtMs: stat.reachedAtMs,
+              lastTransactionId: stat.lastTransactionId,
+              lastSubmissionId: stat.lastSubmissionId,
+            },
+            ['createdAt', 'updatedAt']
+          )
+        );
+      }
+    }
+    for (const [entryId, prev] of existingByEntryId.entries()) {
+      if (!activeEntryIds.has(entryId) && Number(prev.data.eligibleEarnings || 0) > 0) {
+        const fallbackUid = sanitizeFirestoreId(prev.data.userId, '');
+        if (!fallbackUid || buildMonthlyEntryId(targetMonthKey, fallbackUid) !== entryId) continue;
+
+        writes.push(
+          buildReplaceUpdateWrite(
+            'monthlyMemberEarnings',
+            entryId,
+            {
+              entryId,
+              monthKey: targetMonthKey,
+              userId: fallbackUid,
+              displayName:
+                String(prev.data.displayName || 'Member')
+                  .trim()
+                  .slice(0, 300) || 'Member',
+              photoAssetId: sanitizeFirestoreId(prev.data.photoAssetId, ''),
+              isEligibleMember: false,
+              eligibleEarnings: 0,
+              approvedTaskCount: 0,
+              reachedAtMs: 0,
+              lastTransactionId: 'admin_sync',
+              lastSubmissionId: '',
+              createdAt: preserveTimestamp(prev.raw, 'createdAt'),
+            },
+            prev.updateTime
+          )
+        );
+      }
+    }
+
+    // Write finalized period status
+    if (existingPeriod) {
+      writes.push(
+        buildReplaceUpdateWrite(
+          'leaderboardPeriods',
+          targetMonthKey,
+          {
+            monthKey: targetMonthKey,
+            status: 'finalized',
+            rewardsPublished: Boolean(existingPeriod.data.rewardsPublished ?? true),
+            announcementDate: String(existingPeriod.data.announcementDate || '').slice(0, 40),
+            rewardNote: String(existingPeriod.data.rewardNote || '').slice(0, 1000),
+            rewards,
+            finalizedAt: nowIso,
+            finalizedBy: admin.uid,
+            winnerCount: computed.top10.length,
+            lastSyncedAt: nowIso,
+            createdAt: preserveTimestamp(existingPeriod.raw, 'createdAt'),
+          },
+          existingPeriod.updateTime
+        )
+      );
+    } else {
+      writes.push(
+        buildCreateWrite(
+          'leaderboardPeriods',
+          targetMonthKey,
+          {
+            monthKey: targetMonthKey,
+            status: 'finalized',
+            rewardsPublished: true,
+            announcementDate: '',
+            rewardNote: '',
+            rewards,
+            finalizedAt: nowIso,
+            finalizedBy: admin.uid,
+            winnerCount: computed.top10.length,
+            lastSyncedAt: nowIso,
+          },
+          ['createdAt', 'updatedAt']
+        )
+      );
+    }
+
+    // Write Top 10 winner records + private admin fulfillment metadata
+    const winById = new Map(existingWinners.map((w) => [String(w.data.winnerId), w]));
+    const noteById = new Map(existingNotes.map((n) => [String(n.data.winnerId), n]));
+
+    for (const row of computed.top10) {
+      const winnerId = buildWinnerDocId(targetMonthKey, row.rank);
+      const effReward = getEffectiveBest10RankReward(row.rank, rewards);
+      const prevWin = winById.get(winnerId);
+      const prevNote = noteById.get(winnerId);
+      const sameWinner = prevWin && prevWin.data.userId === row.userId;
+
+      const winPayload = {
+        winnerId,
+        monthKey: targetMonthKey,
+        rank: row.rank,
+        userId: row.userId,
+        displayName: row.displayName,
+        photoAssetId: row.photoAssetId,
+        eligibleEarnings: row.eligibleEarnings,
+        approvedTaskCount: row.approvedTaskCount,
+        reachedAtMs: row.reachedAtMs,
+        prizeTitle: effReward.title,
+        prizeDescription: effReward.description,
+        monetaryValue: effReward.amount,
+        rewardStatus: sameWinner ? String(prevWin.data.rewardStatus) : 'pending',
+        deliveredAt: sameWinner ? String(prevWin.data.deliveredAt || '') : '',
+      };
+
+      if (prevWin) {
+        writes.push(
+          buildReplaceUpdateWrite(
+            'leaderboardWinners',
+            winnerId,
+            { ...winPayload, createdAt: preserveTimestamp(prevWin.raw, 'createdAt') },
+            prevWin.updateTime
+          )
+        );
+      } else {
+        writes.push(
+          buildCreateWrite('leaderboardWinners', winnerId, winPayload, [
+            'createdAt',
+            'updatedAt',
+          ])
+        );
+      }
+
+      const notePayload = {
+        winnerId,
+        monthKey: targetMonthKey,
+        rank: row.rank,
+        userId: row.userId,
+        memberId: row.memberId,
+        adminNote:
+          prevNote && prevNote.data.userId === row.userId
+            ? String(prevNote.data.adminNote || '')
+            : '',
+        updatedBy: admin.uid,
+      };
+
+      if (prevNote) {
+        writes.push(
+          buildReplaceUpdateWrite(
+            'leaderboardAdminNotes',
+            winnerId,
+            { ...notePayload, createdAt: preserveTimestamp(prevNote.raw, 'createdAt') },
+            prevNote.updateTime
+          )
+        );
+      } else {
+        writes.push(
+          buildCreateWrite('leaderboardAdminNotes', winnerId, notePayload, [
+            'createdAt',
+            'updatedAt',
+          ])
+        );
+      }
+    }
+
+    for (let r = computed.top10.length + 1; r <= 10; r++) {
+      const staleId = buildWinnerDocId(targetMonthKey, r);
+      if (winById.has(staleId)) writes.push(buildDeleteWrite('leaderboardWinners', staleId));
+      if (noteById.has(staleId)) writes.push(buildDeleteWrite('leaderboardAdminNotes', staleId));
+    }
+
+    await commitSingleOrBatchWrites(admin.idToken, writes);
+
+    // Atomically credit each Top 10 winner's wallet once (duplicate-proof via deterministic tx_lb_{monthKey}_{userId})
+    let creditedCount = 0;
+    let totalCreditedBdt = 0;
+
+    for (const row of computed.top10) {
+      const winnerId = buildWinnerDocId(targetMonthKey, row.rank);
+      const effReward = getEffectiveBest10RankReward(row.rank, rewards);
+      if (effReward.amount <= 0) continue;
+
+      const rewardTxId = buildLeaderboardRewardTxId(targetMonthKey, row.userId);
+      if (!VALID_ID_REGEX.test(rewardTxId) || rewardTxId.length > 128) continue;
+
+      const notifId = `notif_lb_${targetMonthKey}_${row.userId}`.slice(0, 128);
+
+      const didCredit = await runAtomicTransaction(admin.idToken, async (tx) => {
+        const [txDoc, winDoc, walletDoc, userDoc, notifDoc] = await Promise.all([
+          tx.get('transactions', rewardTxId),
+          tx.get('leaderboardWinners', winnerId),
+          tx.get('wallets', row.userId),
+          tx.get('users', row.userId),
+          tx.get('notifications', notifId),
+        ]);
+
+        const txWrites: RestWriteOperation[] = [];
+
+        if (txDoc) {
+          if (winDoc && winDoc.data.rewardStatus !== 'awarded') {
+            txWrites.push(
+              buildReplaceUpdateWrite(
+                'leaderboardWinners',
+                winnerId,
+                {
+                  ...winDoc.data,
+                  rewardStatus: 'awarded',
+                  deliveredAt: String(winDoc.data.deliveredAt || nowIso),
+                  createdAt: preserveTimestamp(winDoc.raw, 'createdAt'),
+                },
+                winDoc.updateTime
+              )
+            );
+          }
+          return { writes: txWrites, result: false };
+        }
+
+        if (winDoc) {
+          const st = String(winDoc.data.rewardStatus || '');
+          if (st === 'cancelled' || st === 'awarded') {
+            return { writes: [], result: false };
+          }
+        }
+
+        const safeMemberId = sanitizeMemberCode(
+          userDoc ? userDoc.data.memberId : row.memberId
+        );
+
+        if (walletDoc) {
+          txWrites.push(
+            buildReplaceUpdateWrite(
+              'wallets',
+              row.userId,
+              {
+                ...walletDoc.data,
+                availableBalance: Number(walletDoc.data.availableBalance || 0) + effReward.amount,
+                totalEarnings: Number(walletDoc.data.totalEarnings || 0) + effReward.amount,
+                lastCreditedSubmissionId: winnerId,
+                createdAt: preserveTimestamp(walletDoc.raw, 'createdAt'),
+              },
+              walletDoc.updateTime
+            )
+          );
+        } else {
+          txWrites.push(
+            buildCreateWrite(
+              'wallets',
+              row.userId,
+              {
+                userId: row.userId,
+                memberId: safeMemberId,
+                availableBalance: effReward.amount,
+                totalEarnings: effReward.amount,
+                totalWithdrawals: 0,
+                totalWithdrawalFees: 0,
+                reservedWithdrawals: 0,
+                lastWithdrawalId: '',
+                lastCreditedSubmissionId: winnerId,
+              },
+              ['createdAt', 'updatedAt']
+            )
+          );
+        }
+
+        if (userDoc) {
+          txWrites.push(
+            buildReplaceUpdateWrite(
+              'users',
+              row.userId,
+              {
+                ...userDoc.data,
+                totalEarnings: Number(userDoc.data.totalEarnings || 0) + effReward.amount,
+                createdAt: preserveTimestamp(userDoc.raw, 'createdAt'),
+              },
+              userDoc.updateTime
+            )
+          );
+        }
+
+        txWrites.push(
+          buildCreateWrite(
+            'transactions',
+            rewardTxId,
+            {
+              transactionId: rewardTxId,
+              userId: row.userId,
+              memberId: safeMemberId,
+              type: 'leaderboard_reward',
+              amount: effReward.amount,
+              feeAmount: 0,
+              netAmount: effReward.amount,
+              direction: 'credit',
+              description: `${bounds.monthLabel} Best 10 Rank #${row.rank} Reward Credited (৳${effReward.amount})`.slice(
+                0,
+                240
+              ),
+              referenceId: winnerId,
+              taskCode: targetMonthKey,
+              taskName: `${bounds.monthLabel} Best 10 #${row.rank}`,
+              submissionId: winnerId,
+              approvedAt: nowIso,
+            },
+            ['createdAt']
+          )
+        );
+
+        if (winDoc) {
+          txWrites.push(
+            buildReplaceUpdateWrite(
+              'leaderboardWinners',
+              winnerId,
+              {
+                ...winDoc.data,
+                rewardStatus: 'awarded',
+                deliveredAt: nowIso,
+                monetaryValue: effReward.amount,
+                prizeTitle: effReward.title,
+                prizeDescription: effReward.description,
+                createdAt: preserveTimestamp(winDoc.raw, 'createdAt'),
+              },
+              winDoc.updateTime
+            )
+          );
+        }
+
+        if (!notifDoc && VALID_ID_REGEX.test(notifId)) {
+          txWrites.push(
+            buildCreateWrite(
+              'notifications',
+              notifId,
+              {
+                notificationId: notifId,
+                userId: row.userId,
+                type: 'leaderboard_reward',
+                title: `Best 10 Rank #${row.rank} Reward Credited!`,
+                message: `Congratulations! You finished Rank #${row.rank} in ${bounds.monthLabel} Best 10 and ৳${effReward.amount} has been automatically added to your wallet.`,
+                referenceId: winnerId,
+                isRead: false,
+              },
+              ['createdAt', 'updatedAt']
+            )
+          );
+        }
+
+        return { writes: txWrites, result: true };
+      });
+
+      if (didCredit) {
+        creditedCount += 1;
+        totalCreditedBdt += effReward.amount;
+      }
+    }
+
+    return {
+      winnerCount: computed.top10.length,
+      creditedCount,
+      totalCreditedBdt,
+    };
+  }
+
+  // 11D. Finalize Monthly Leaderboard, Lock Snapshot & Auto-Credit Top 10 Rewards
   app.post(
     '/api/admin/leaderboard/finalize',
     requireVerifiedAuth,
@@ -2987,227 +3426,256 @@ async function startServer() {
           );
         }
 
-        const [txDocs, userDocs, existingMonthEntries, existingWinners, existingNotes] =
-          await Promise.all([
-            listCollectionRest<WalletTransaction>('transactions', admin.idToken, 4000),
-            listCollectionRest<UserProfile>('users', admin.idToken, 2000),
-            queryByUserFieldRest('monthlyMemberEarnings', 'monthKey', monthKey, admin.idToken),
-            queryByUserFieldRest('leaderboardWinners', 'monthKey', monthKey, admin.idToken),
-            queryByUserFieldRest('leaderboardAdminNotes', 'monthKey', monthKey, admin.idToken),
+        const [txDocs, userDocs] = await Promise.all([
+          listCollectionRest<WalletTransaction>('transactions', admin.idToken, 4000),
+          listCollectionRest<UserProfile>('users', admin.idToken, 2000),
+        ]);
+
+        const result = await finalizeAndCreditMonthServer(monthKey, admin, txDocs, userDocs);
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // 11F. Auto-Settle Ended Dhaka Calendar Months (>= 2026-11) & Credit Top 10 Wallets
+  app.post(
+    '/api/admin/leaderboard/auto-settle',
+    requireVerifiedAuth,
+    async (req: AuthedRequest, res: Response, next: NextFunction) => {
+      try {
+        const admin = req.authUser!;
+        await assertCallerIsAdmin(admin);
+
+        const endedMonths = getEndedDhakaMonthKeysToSettle(3);
+        if (endedMonths.length === 0) {
+          res.json({
+            ok: true,
+            settledMonths: [],
+            totalCreditedCount: 0,
+            totalCreditedBdt: 0,
+          });
+          return;
+        }
+
+        const unsettledMonths: string[] = [];
+        for (const mKey of endedMonths) {
+          const pSnap = await getDocRest('leaderboardPeriods', mKey, admin.idToken);
+          if (!pSnap || pSnap.data?.status !== 'finalized') {
+            unsettledMonths.push(mKey);
+          }
+        }
+
+        if (unsettledMonths.length === 0) {
+          res.json({
+            ok: true,
+            settledMonths: [],
+            totalCreditedCount: 0,
+            totalCreditedBdt: 0,
+          });
+          return;
+        }
+
+        const [txDocs, userDocs] = await Promise.all([
+          listCollectionRest<WalletTransaction>('transactions', admin.idToken, 4000),
+          listCollectionRest<UserProfile>('users', admin.idToken, 2000),
+        ]);
+
+        let totalCreditedCount = 0;
+        let totalCreditedBdt = 0;
+
+        for (const mKey of unsettledMonths) {
+          const out = await finalizeAndCreditMonthServer(mKey, admin, txDocs, userDocs);
+          totalCreditedCount += out.creditedCount;
+          totalCreditedBdt += out.totalCreditedBdt;
+        }
+
+        res.json({
+          ok: true,
+          settledMonths: unsettledMonths,
+          totalCreditedCount,
+          totalCreditedBdt,
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // 11G. Member Self-Claim for Finalized Uncredited Best 10 Winner
+  app.post(
+    '/api/member/leaderboard/claim',
+    requireVerifiedAuth,
+    async (req: AuthedRequest, res: Response, next: NextFunction) => {
+      try {
+        const user = req.authUser!;
+        const rawMonth = typeof req.body?.monthKey === 'string' ? req.body.monthKey.trim() : '';
+        const monthKey = rawMonth || getPreviousDhakaMonthKey();
+        if (!isValidMonthKey(monthKey)) {
+          throw new HttpError(400, 'Valid month key (YYYY-MM) is required.');
+        }
+        if (monthKey < BEST10_AUTO_SETTLE_START_MONTH || monthKey >= getDhakaMonthKey()) {
+          res.json({ ok: true, eligible: false });
+          return;
+        }
+
+        const rewardTxId = buildLeaderboardRewardTxId(monthKey, user.uid);
+        if (!VALID_ID_REGEX.test(rewardTxId) || rewardTxId.length > 128) {
+          res.json({ ok: true, eligible: false });
+          return;
+        }
+
+        const [periodDoc, existingTxDoc, winDocs] = await Promise.all([
+          getDocRest('leaderboardPeriods', monthKey, user.idToken),
+          getDocRest('transactions', rewardTxId, user.idToken),
+          queryByUserFieldRest('leaderboardWinners', 'monthKey', monthKey, user.idToken),
+        ]);
+
+        if (!periodDoc || periodDoc.data?.status !== 'finalized') {
+          res.json({ ok: true, eligible: false, reason: 'not_finalized' });
+          return;
+        }
+        if (existingTxDoc) {
+          res.json({ ok: true, alreadyClaimed: true });
+          return;
+        }
+
+        const myWinnerDoc = winDocs.find((d) => String(d.data.userId || '') === user.uid);
+        if (!myWinnerDoc) {
+          res.json({ ok: true, eligible: false });
+          return;
+        }
+
+        const winnerId = String(
+          myWinnerDoc.data.winnerId || myWinnerDoc.raw.name.split('/').pop() || ''
+        );
+        if (!winnerId || !VALID_ID_REGEX.test(winnerId)) {
+          res.json({ ok: true, eligible: false });
+          return;
+        }
+
+        const nowIso = new Date().toISOString();
+        const bounds = getDhakaMonthBounds(monthKey);
+
+        const claimedAmount = await runAtomicTransaction<number>(user.idToken, async (tx) => {
+          const [wDoc, tDoc, walDoc, usrDoc] = await Promise.all([
+            tx.get('leaderboardWinners', winnerId),
+            tx.get('transactions', rewardTxId),
+            tx.get('wallets', user.uid),
+            tx.get('users', user.uid),
           ]);
 
-        const computed = computeMonthlyLeaderboardFromTransactions(
-          monthKey,
-          txDocs.map((d) => d.data),
-          userDocs.map((d) => d.data)
-        );
+          if (!wDoc) return { writes: [], result: 0 };
+          if (String(wDoc.data.userId || '') !== user.uid) return { writes: [], result: 0 };
+          const st = String(wDoc.data.rewardStatus || '');
+          if (st !== 'pending' && st !== 'approved') return { writes: [], result: 0 };
+          if (tDoc) return { writes: [], result: 0 };
 
-        const rewards = existingPeriod
-          ? normalizeRewardConfigs(existingPeriod.data.rewards)
-          : createEmptyRewardConfigs();
-        const nowIso = new Date().toISOString();
-        const writes = [];
+          const rank = Number(wDoc.data.rank || 0);
+          const storedAmt = Number(wDoc.data.monetaryValue || 0);
+          const amount = storedAmt > 0 ? Math.round(storedAmt) : getDefaultBest10RewardAmount(rank);
+          if (amount <= 0) return { writes: [], result: 0 };
 
-        // Sync monthlyMemberEarnings so live & finalized projections match 100%
-        const existingByEntryId = new Map(
-          existingMonthEntries.map((d) => [String(d.data.entryId), d])
-        );
-        const activeEntryIds = new Set<string>();
-        for (const stat of computed.allMemberStats) {
-          const entryId = buildMonthlyEntryId(monthKey, stat.userId);
-          activeEntryIds.add(entryId);
-          const prev = existingByEntryId.get(entryId);
-          if (prev) {
+          const safeMemberId = sanitizeMemberCode(usrDoc ? usrDoc.data.memberId : undefined);
+          const writes: RestWriteOperation[] = [];
+
+          if (walDoc) {
             writes.push(
               buildReplaceUpdateWrite(
-                'monthlyMemberEarnings',
-                entryId,
+                'wallets',
+                user.uid,
                 {
-                  ...prev.data,
-                  displayName: stat.displayName,
-                  photoAssetId: stat.photoAssetId,
-                  isEligibleMember: true,
-                  eligibleEarnings: stat.eligibleEarnings,
-                  approvedTaskCount: stat.approvedTaskCount,
-                  reachedAtMs: stat.reachedAtMs,
-                  lastTransactionId: stat.lastTransactionId,
-                  lastSubmissionId: stat.lastSubmissionId,
-                  createdAt: preserveTimestamp(prev.raw, 'createdAt'),
+                  ...walDoc.data,
+                  availableBalance: Number(walDoc.data.availableBalance || 0) + amount,
+                  totalEarnings: Number(walDoc.data.totalEarnings || 0) + amount,
+                  lastCreditedSubmissionId: winnerId,
+                  createdAt: preserveTimestamp(walDoc.raw, 'createdAt'),
                 },
-                prev.updateTime
+                walDoc.updateTime
               )
             );
           } else {
             writes.push(
               buildCreateWrite(
-                'monthlyMemberEarnings',
-                entryId,
+                'wallets',
+                user.uid,
                 {
-                  entryId,
-                  monthKey,
-                  userId: stat.userId,
-                  displayName: stat.displayName,
-                  photoAssetId: stat.photoAssetId,
-                  isEligibleMember: true,
-                  eligibleEarnings: stat.eligibleEarnings,
-                  approvedTaskCount: stat.approvedTaskCount,
-                  reachedAtMs: stat.reachedAtMs,
-                  lastTransactionId: stat.lastTransactionId,
-                  lastSubmissionId: stat.lastSubmissionId,
+                  userId: user.uid,
+                  memberId: safeMemberId,
+                  availableBalance: amount,
+                  totalEarnings: amount,
+                  totalWithdrawals: 0,
+                  totalWithdrawalFees: 0,
+                  reservedWithdrawals: 0,
+                  lastWithdrawalId: '',
+                  lastCreditedSubmissionId: winnerId,
                 },
                 ['createdAt', 'updatedAt']
               )
             );
           }
-        }
-        for (const [entryId, prev] of existingByEntryId.entries()) {
-          if (!activeEntryIds.has(entryId) && Number(prev.data.eligibleEarnings || 0) > 0) {
+
+          if (usrDoc) {
             writes.push(
               buildReplaceUpdateWrite(
-                'monthlyMemberEarnings',
-                entryId,
+                'users',
+                user.uid,
                 {
-                  ...prev.data,
-                  isEligibleMember: false,
-                  eligibleEarnings: 0,
-                  approvedTaskCount: 0,
-                  reachedAtMs: 0,
-                  lastTransactionId: 'admin_sync',
-                  lastSubmissionId: '',
-                  createdAt: preserveTimestamp(prev.raw, 'createdAt'),
+                  ...usrDoc.data,
+                  totalEarnings: Number(usrDoc.data.totalEarnings || 0) + amount,
+                  createdAt: preserveTimestamp(usrDoc.raw, 'createdAt'),
                 },
-                prev.updateTime
+                usrDoc.updateTime
               )
             );
           }
-        }
 
-        // Write finalized period status
-        if (existingPeriod) {
-          writes.push(
-            buildReplaceUpdateWrite(
-              'leaderboardPeriods',
-              monthKey,
-              {
-                ...existingPeriod.data,
-                status: 'finalized',
-                finalizedAt: nowIso,
-                finalizedBy: admin.uid,
-                winnerCount: computed.top10.length,
-                lastSyncedAt: nowIso,
-                createdAt: preserveTimestamp(existingPeriod.raw, 'createdAt'),
-              },
-              existingPeriod.updateTime
-            )
-          );
-        } else {
           writes.push(
             buildCreateWrite(
-              'leaderboardPeriods',
-              monthKey,
+              'transactions',
+              rewardTxId,
               {
-                monthKey,
-                status: 'finalized',
-                rewardsPublished: false,
-                announcementDate: '',
-                rewardNote: '',
-                rewards,
-                finalizedAt: nowIso,
-                finalizedBy: admin.uid,
-                winnerCount: computed.top10.length,
-                lastSyncedAt: nowIso,
+                transactionId: rewardTxId,
+                userId: user.uid,
+                memberId: safeMemberId,
+                type: 'leaderboard_reward',
+                amount,
+                feeAmount: 0,
+                netAmount: amount,
+                direction: 'credit',
+                description: `${bounds.monthLabel} Best 10 Rank #${rank} Reward Credited (৳${amount})`.slice(
+                  0,
+                  240
+                ),
+                referenceId: winnerId,
+                taskCode: monthKey,
+                taskName: `${bounds.monthLabel} Best 10 #${rank}`,
+                submissionId: winnerId,
+                approvedAt: nowIso,
               },
-              ['createdAt', 'updatedAt']
+              ['createdAt']
             )
           );
-        }
 
-        // Write Top 10 winner records + private admin fulfillment metadata
-        const winById = new Map(existingWinners.map((w) => [String(w.data.winnerId), w]));
-        const noteById = new Map(existingNotes.map((n) => [String(n.data.winnerId), n]));
+          writes.push(
+            buildReplaceUpdateWrite(
+              'leaderboardWinners',
+              winnerId,
+              {
+                ...wDoc.data,
+                rewardStatus: 'awarded',
+                deliveredAt: nowIso,
+                createdAt: preserveTimestamp(wDoc.raw, 'createdAt'),
+              },
+              wDoc.updateTime
+            )
+          );
 
-        for (const row of computed.top10) {
-          const winnerId = buildWinnerDocId(monthKey, row.rank);
-          const slot = rewards[row.rank - 1];
-          const prevWin = winById.get(winnerId);
-          const prevNote = noteById.get(winnerId);
-          const sameWinner = prevWin && prevWin.data.userId === row.userId;
+          return { writes, result: amount };
+        });
 
-          const winPayload = {
-            winnerId,
-            monthKey,
-            rank: row.rank,
-            userId: row.userId,
-            displayName: row.displayName,
-            photoAssetId: row.photoAssetId,
-            eligibleEarnings: row.eligibleEarnings,
-            approvedTaskCount: row.approvedTaskCount,
-            reachedAtMs: row.reachedAtMs,
-            prizeTitle: slot && slot.enabled ? slot.prizeTitle : '',
-            prizeDescription: slot && slot.enabled ? slot.prizeDescription : '',
-            monetaryValue: slot && slot.enabled ? slot.monetaryValue : 0,
-            rewardStatus: sameWinner ? String(prevWin.data.rewardStatus) : 'pending',
-            deliveredAt: sameWinner ? String(prevWin.data.deliveredAt || '') : '',
-          };
-
-          if (prevWin) {
-            writes.push(
-              buildReplaceUpdateWrite(
-                'leaderboardWinners',
-                winnerId,
-                { ...winPayload, createdAt: preserveTimestamp(prevWin.raw, 'createdAt') },
-                prevWin.updateTime
-              )
-            );
-          } else {
-            writes.push(
-              buildCreateWrite('leaderboardWinners', winnerId, winPayload, [
-                'createdAt',
-                'updatedAt',
-              ])
-            );
-          }
-
-          const notePayload = {
-            winnerId,
-            monthKey,
-            rank: row.rank,
-            userId: row.userId,
-            memberId: row.memberId,
-            adminNote:
-              prevNote && prevNote.data.userId === row.userId
-                ? String(prevNote.data.adminNote || '')
-                : '',
-            updatedBy: admin.uid,
-          };
-
-          if (prevNote) {
-            writes.push(
-              buildReplaceUpdateWrite(
-                'leaderboardAdminNotes',
-                winnerId,
-                { ...notePayload, createdAt: preserveTimestamp(prevNote.raw, 'createdAt') },
-                prevNote.updateTime
-              )
-            );
-          } else {
-            writes.push(
-              buildCreateWrite('leaderboardAdminNotes', winnerId, notePayload, [
-                'createdAt',
-                'updatedAt',
-              ])
-            );
-          }
-        }
-
-        for (let r = computed.top10.length + 1; r <= 10; r++) {
-          const staleId = buildWinnerDocId(monthKey, r);
-          if (winById.has(staleId)) writes.push(buildDeleteWrite('leaderboardWinners', staleId));
-          if (noteById.has(staleId)) writes.push(buildDeleteWrite('leaderboardAdminNotes', staleId));
-        }
-
-        await commitSingleOrBatchWrites(admin.idToken, writes);
-        res.json({ ok: true, winnerCount: computed.top10.length });
+        res.json({ ok: true, claimedAmount });
       } catch (err) {
         next(err);
       }
