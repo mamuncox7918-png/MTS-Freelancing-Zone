@@ -18,6 +18,67 @@ service cloud.firestore {
       return id is string && id.size() == 10 && id.matches('^[0-9]{4}-(0[1-9]|1[0-2])_(0[1-9]|10)$');
     }
 
+    function isValidSpinSessionDate(d) {
+      return d is string && d.size() == 10 && d.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    function isValidSpinRecordId(id) {
+      return id is string && id.size() >= 17 && id.size() <= 128 && id.matches('^spin_[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])_[a-zA-Z0-9_\\-]+$');
+    }
+
+    function dhakaNow() {
+      return request.time + duration.value(6, 'h');
+    }
+
+    function dhakaDateStr(dt) {
+      return string(dt.year()) + '-' +
+        (dt.month() < 10 ? '0' : '') + string(dt.month()) + '-' +
+        (dt.day() < 10 ? '0' : '') + string(dt.day());
+    }
+
+    function dhakaDayType(dt) {
+      return dt.dayOfWeek() == 1 ? 'monday' : (dt.dayOfWeek() == 5 ? 'friday' : 'normal');
+    }
+
+    function defaultSpinPoolForDay(dayType) {
+      return dayType == 'monday'
+        ? {'p0': 28, 'p5': 0, 'p10': 0, 'p20': 0, 'p50': 2, 'p100': 0}
+        : (dayType == 'friday'
+          ? {'p0': 29, 'p5': 0, 'p10': 0, 'p20': 0, 'p50': 0, 'p100': 1}
+          : {'p0': 16, 'p5': 10, 'p10': 3, 'p20': 1, 'p50': 0, 'p100': 0});
+    }
+
+    function effectiveSpinPoolForDay(dayType) {
+      return exists(/databases/$(database)/documents/spinConfig/global)
+        ? (
+            dayType == 'monday'
+              ? get(/databases/$(database)/documents/spinConfig/global).data.mondayPool
+              : (dayType == 'friday'
+                ? get(/databases/$(database)/documents/spinConfig/global).data.fridayPool
+                : get(/databases/$(database)/documents/spinConfig/global).data.normalPool)
+          )
+        : defaultSpinPoolForDay(dayType);
+    }
+
+    function spinPoolSlots(pool) {
+      return pool.p0 + pool.p5 + pool.p10 + pool.p20 + pool.p50 + pool.p100;
+    }
+
+    function spinPoolBudget(pool) {
+      return pool.p5 * 5 + pool.p10 * 10 + pool.p20 * 20 + pool.p50 * 50 + pool.p100 * 100;
+    }
+
+    function spinPoolDecrementMatches(oldP, newP, prize) {
+      return (
+        (prize == 0 && oldP.p0 >= 1 && newP.p0 == oldP.p0 - 1 && newP.p5 == oldP.p5 && newP.p10 == oldP.p10 && newP.p20 == oldP.p20 && newP.p50 == oldP.p50 && newP.p100 == oldP.p100) ||
+        (prize == 5 && oldP.p5 >= 1 && newP.p5 == oldP.p5 - 1 && newP.p0 == oldP.p0 && newP.p10 == oldP.p10 && newP.p20 == oldP.p20 && newP.p50 == oldP.p50 && newP.p100 == oldP.p100) ||
+        (prize == 10 && oldP.p10 >= 1 && newP.p10 == oldP.p10 - 1 && newP.p0 == oldP.p0 && newP.p5 == oldP.p5 && newP.p20 == oldP.p20 && newP.p50 == oldP.p50 && newP.p100 == oldP.p100) ||
+        (prize == 20 && oldP.p20 >= 1 && newP.p20 == oldP.p20 - 1 && newP.p0 == oldP.p0 && newP.p5 == oldP.p5 && newP.p10 == oldP.p10 && newP.p50 == oldP.p50 && newP.p100 == oldP.p100) ||
+        (prize == 50 && oldP.p50 >= 1 && newP.p50 == oldP.p50 - 1 && newP.p0 == oldP.p0 && newP.p5 == oldP.p5 && newP.p10 == oldP.p10 && newP.p20 == oldP.p20 && newP.p100 == oldP.p100) ||
+        (prize == 100 && oldP.p100 >= 1 && newP.p100 == oldP.p100 - 1 && newP.p0 == oldP.p0 && newP.p5 == oldP.p5 && newP.p10 == oldP.p10 && newP.p20 == oldP.p20 && newP.p50 == oldP.p50)
+      );
+    }
+
     function best10RewardAmountForWinner(wData) {
       return (wData.monetaryValue is number && wData.monetaryValue > 0)
         ? wData.monetaryValue
@@ -268,7 +329,7 @@ service cloud.firestore {
         isValidId(data.userId) &&
         data.type is string && data.type.size() <= 30 && data.type in [
           'custom_task_approved', 'custom_task_rejected', 'task_approved', 'task_rejected',
-          'earning_reversed', 'leaderboard_reward'
+          'earning_reversed', 'leaderboard_reward', 'spin_win'
         ] &&
         data.title is string && data.title.size() >= 3 && data.title.size() <= 200 &&
         data.message is string && data.message.size() >= 3 && data.message.size() <= 1000 &&
@@ -323,7 +384,7 @@ service cloud.firestore {
         isValidId(data.userId) &&
         data.memberId is string && data.memberId.size() >= 6 && data.memberId.size() <= 20 &&
         data.type is string && data.type.size() <= 30 && data.type in [
-          'task_reward', 'custom_task_reward', 'leaderboard_reward', 'earning_reversal',
+          'task_reward', 'custom_task_reward', 'leaderboard_reward', 'spin_win', 'earning_reversal',
           'withdrawal_request', 'withdrawal_paid', 'withdrawal_refund'
         ] &&
         data.amount is number && data.amount > 0 &&
@@ -556,6 +617,135 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidSpinPool(pool) {
+      return pool is map &&
+        pool.keys().hasAll(['p0', 'p5', 'p10', 'p20', 'p50', 'p100']) &&
+        pool.keys().hasOnly(['p0', 'p5', 'p10', 'p20', 'p50', 'p100']) &&
+        pool.p0 is int && pool.p0 >= 0 && pool.p0 <= 30 &&
+        pool.p5 is int && pool.p5 >= 0 && pool.p5 <= 30 &&
+        pool.p10 is int && pool.p10 >= 0 && pool.p10 <= 30 &&
+        pool.p20 is int && pool.p20 >= 0 && pool.p20 <= 30 &&
+        pool.p50 is int && pool.p50 >= 0 && pool.p50 <= 30 &&
+        pool.p100 is int && pool.p100 >= 0 && pool.p100 <= 30 &&
+        spinPoolSlots(pool) >= 1 &&
+        spinPoolSlots(pool) <= 30 &&
+        spinPoolBudget(pool) <= 100;
+    }
+
+    function isValidRemainingSpinPool(pool) {
+      return pool is map &&
+        pool.keys().hasAll(['p0', 'p5', 'p10', 'p20', 'p50', 'p100']) &&
+        pool.keys().hasOnly(['p0', 'p5', 'p10', 'p20', 'p50', 'p100']) &&
+        pool.p0 is int && pool.p0 >= 0 && pool.p0 <= 30 &&
+        pool.p5 is int && pool.p5 >= 0 && pool.p5 <= 30 &&
+        pool.p10 is int && pool.p10 >= 0 && pool.p10 <= 30 &&
+        pool.p20 is int && pool.p20 >= 0 && pool.p20 <= 30 &&
+        pool.p50 is int && pool.p50 >= 0 && pool.p50 <= 30 &&
+        pool.p100 is int && pool.p100 >= 0 && pool.p100 <= 30 &&
+        spinPoolSlots(pool) >= 0 &&
+        spinPoolSlots(pool) <= 30 &&
+        spinPoolBudget(pool) <= 100;
+    }
+
+    function isValidSpinConfig(data) {
+      return data.keys().hasAll([
+          'configId', 'isEnabled', 'openHourDhaka', 'maxDailyParticipants', 'maxDailyBudgetBdt',
+          'normalPool', 'mondayPool', 'fridayPool', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'configId', 'isEnabled', 'openHourDhaka', 'maxDailyParticipants', 'maxDailyBudgetBdt',
+          'normalPool', 'mondayPool', 'fridayPool', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.configId == 'global' &&
+        data.isEnabled is bool &&
+        data.openHourDhaka is int && data.openHourDhaka == 22 &&
+        data.maxDailyParticipants is int && data.maxDailyParticipants >= 1 && data.maxDailyParticipants <= 30 &&
+        data.maxDailyBudgetBdt is int && data.maxDailyBudgetBdt >= 0 && data.maxDailyBudgetBdt <= 100 &&
+        isValidSpinPool(data.normalPool) &&
+        isValidSpinPool(data.mondayPool) &&
+        isValidSpinPool(data.fridayPool) &&
+        data.updatedBy is string && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSpinSession(data) {
+      return data.keys().hasAll([
+          'sessionDate', 'dayType', 'isEnabled', 'maxSlots', 'maxBudgetBdt',
+          'participantsCount', 'winnerCount', 'totalPayoutBdt', 'remainingPool',
+          'lastRecordId', 'lastSpinnerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionDate', 'dayType', 'isEnabled', 'maxSlots', 'maxBudgetBdt',
+          'participantsCount', 'winnerCount', 'totalPayoutBdt', 'remainingPool',
+          'lastRecordId', 'lastSpinnerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidSpinSessionDate(data.sessionDate) &&
+        data.dayType is string && data.dayType.size() <= 15 && data.dayType in ['normal', 'monday', 'friday'] &&
+        data.isEnabled is bool &&
+        data.maxSlots is int && data.maxSlots >= 1 && data.maxSlots <= 30 &&
+        data.maxBudgetBdt is int && data.maxBudgetBdt >= 0 && data.maxBudgetBdt <= 100 &&
+        data.participantsCount is int && data.participantsCount >= 1 && data.participantsCount <= data.maxSlots &&
+        data.winnerCount is int && data.winnerCount >= 0 && data.winnerCount <= data.participantsCount &&
+        data.totalPayoutBdt is int && data.totalPayoutBdt >= 0 && data.totalPayoutBdt <= data.maxBudgetBdt &&
+        isValidRemainingSpinPool(data.remainingPool) &&
+        isValidSpinRecordId(data.lastRecordId) &&
+        isValidId(data.lastSpinnerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSpinRecord(data) {
+      return data.keys().hasAll([
+          'recordId', 'sessionDate', 'userId', 'memberId', 'memberName', 'photoAssetId',
+          'dayType', 'prizeAmount', 'prizeLabel', 'isWinner', 'slotNumber',
+          'walletCredited', 'transactionId', 'spunAtDhaka', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'recordId', 'sessionDate', 'userId', 'memberId', 'memberName', 'photoAssetId',
+          'dayType', 'prizeAmount', 'prizeLabel', 'isWinner', 'slotNumber',
+          'walletCredited', 'transactionId', 'spunAtDhaka', 'createdAt'
+        ]) &&
+        isValidSpinRecordId(data.recordId) &&
+        isValidSpinSessionDate(data.sessionDate) &&
+        isValidId(data.userId) &&
+        data.memberId is string && data.memberId.size() >= 6 && data.memberId.size() <= 20 &&
+        data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 300 &&
+        data.photoAssetId is string && data.photoAssetId.size() <= 128 &&
+        (data.photoAssetId == '' || isValidId(data.photoAssetId)) &&
+        data.dayType is string && data.dayType.size() <= 15 && data.dayType in ['normal', 'monday', 'friday'] &&
+        data.prizeAmount is int && data.prizeAmount in [0, 5, 10, 20, 50, 100] &&
+        data.prizeLabel is string && data.prizeLabel.size() >= 2 && data.prizeLabel.size() <= 40 &&
+        data.isWinner is bool &&
+        data.slotNumber is int && data.slotNumber >= 1 && data.slotNumber <= 30 &&
+        data.walletCredited is bool &&
+        data.transactionId is string && data.transactionId.size() <= 128 &&
+        (data.transactionId == '' || isValidId(data.transactionId)) &&
+        data.spunAtDhaka is string && data.spunAtDhaka.size() >= 10 && data.spunAtDhaka.size() <= 40 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSpinAuditLog(data) {
+      return data.keys().hasAll([
+          'logId', 'actorUid', 'actorRole', 'action', 'sessionDate',
+          'recordId', 'prizeAmount', 'walletTransactionId', 'summary', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'logId', 'actorUid', 'actorRole', 'action', 'sessionDate',
+          'recordId', 'prizeAmount', 'walletTransactionId', 'summary', 'createdAt'
+        ]) &&
+        isValidId(data.logId) &&
+        isValidId(data.actorUid) &&
+        data.actorRole is string && data.actorRole.size() <= 20 && data.actorRole in ['member', 'admin', 'assistant_admin'] &&
+        data.action is string && data.action.size() <= 30 && data.action in ['spin_played', 'config_updated'] &&
+        data.sessionDate is string && data.sessionDate.size() <= 20 &&
+        data.recordId is string && data.recordId.size() <= 128 &&
+        data.prizeAmount is int && data.prizeAmount >= 0 && data.prizeAmount <= 100 &&
+        data.walletTransactionId is string && data.walletTransactionId.size() <= 128 &&
+        data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 500 &&
+        data.createdAt is timestamp;
+    }
+
     // =========================================================================
     // Collection Match Blocks (All 17 Collections)
     // =========================================================================
@@ -711,6 +901,22 @@ service cloud.firestore {
             get(/databases/$(database)/documents/leaderboardWinners/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data.rewardStatus in ['pending', 'approved'] &&
             incoming().totalEarnings == existing().totalEarnings + best10RewardAmountForWinner(get(/databases/$(database)/documents/leaderboardWinners/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data) &&
             getAfter(/databases/$(database)/documents/leaderboardWinners/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data.rewardStatus == 'awarded'
+          ) ||
+          // Action 7: Approved user increments totalEarnings atomically during Daily Spin & Win cash prize
+          (
+            request.auth.uid == userId &&
+            existing().status == 'approved' &&
+            incoming().role == existing().role &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['totalEarnings', 'updatedAt']) &&
+            existsAfter(/databases/$(database)/documents/wallets/$(userId)) &&
+            ('lastCreditedSubmissionId' in getAfter(/databases/$(database)/documents/wallets/$(userId)).data) &&
+            isValidSpinRecordId(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId) &&
+            !exists(/databases/$(database)/documents/spinRecords/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)) &&
+            existsAfter(/databases/$(database)/documents/spinRecords/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)) &&
+            getAfter(/databases/$(database)/documents/spinRecords/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data.userId == userId &&
+            getAfter(/databases/$(database)/documents/spinRecords/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data.prizeAmount > 0 &&
+            incoming().totalEarnings == existing().totalEarnings + getAfter(/databases/$(database)/documents/spinRecords/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data.prizeAmount
           )
         );
       allow delete: if false;
@@ -978,6 +1184,23 @@ service cloud.firestore {
             !exists(/databases/$(database)/documents/transactions/$('tx_lb_' + get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey + '_' + userId)) &&
             existsAfter(/databases/$(database)/documents/transactions/$('tx_lb_' + get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey + '_' + userId)) &&
             getAfter(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.rewardStatus == 'awarded'
+          ) ||
+          (
+            request.auth.uid == userId &&
+            ('lastCreditedSubmissionId' in incoming()) &&
+            isValidSpinRecordId(incoming().lastCreditedSubmissionId) &&
+            incoming().totalWithdrawals == 0 &&
+            (!('totalWithdrawalFees' in incoming()) || incoming().totalWithdrawalFees == 0) &&
+            (!('reservedWithdrawals' in incoming()) || incoming().reservedWithdrawals == 0) &&
+            (!('lastWithdrawalId' in incoming()) || incoming().lastWithdrawalId == '') &&
+            !exists(/databases/$(database)/documents/spinRecords/$(incoming().lastCreditedSubmissionId)) &&
+            existsAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastCreditedSubmissionId)) &&
+            getAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastCreditedSubmissionId)).data.userId == userId &&
+            getAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastCreditedSubmissionId)).data.prizeAmount > 0 &&
+            incoming().availableBalance == getAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastCreditedSubmissionId)).data.prizeAmount &&
+            incoming().totalEarnings == incoming().availableBalance &&
+            !exists(/databases/$(database)/documents/transactions/$('tx_' + incoming().lastCreditedSubmissionId)) &&
+            existsAfter(/databases/$(database)/documents/transactions/$('tx_' + incoming().lastCreditedSubmissionId))
           )
         );
       allow update: if isSignedIn() && isValidMemberWallet(incoming()) && isValidId(userId) &&
@@ -1039,6 +1262,23 @@ service cloud.firestore {
             !exists(/databases/$(database)/documents/transactions/$('tx_lb_' + get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey + '_' + userId)) &&
             existsAfter(/databases/$(database)/documents/transactions/$('tx_lb_' + get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey + '_' + userId)) &&
             getAfter(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.rewardStatus == 'awarded'
+          ) ||
+          // Action 5: Atomic member Daily Spin & Win instant wallet credit verified via getAfter
+          (
+            request.auth.uid == userId &&
+            ('lastCreditedSubmissionId' in incoming()) &&
+            isValidSpinRecordId(incoming().lastCreditedSubmissionId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'availableBalance', 'totalEarnings', 'lastCreditedSubmissionId', 'updatedAt'
+            ]) &&
+            !exists(/databases/$(database)/documents/spinRecords/$(incoming().lastCreditedSubmissionId)) &&
+            existsAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastCreditedSubmissionId)) &&
+            getAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastCreditedSubmissionId)).data.userId == userId &&
+            getAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastCreditedSubmissionId)).data.prizeAmount > 0 &&
+            incoming().availableBalance == existing().availableBalance + getAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastCreditedSubmissionId)).data.prizeAmount &&
+            incoming().totalEarnings == existing().totalEarnings + getAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastCreditedSubmissionId)).data.prizeAmount &&
+            !exists(/databases/$(database)/documents/transactions/$('tx_' + incoming().lastCreditedSubmissionId)) &&
+            existsAfter(/databases/$(database)/documents/transactions/$('tx_' + incoming().lastCreditedSubmissionId))
           )
         );
       allow delete: if false;
@@ -1093,6 +1333,22 @@ service cloud.firestore {
             get(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)).data.rewardStatus in ['pending', 'approved'] &&
             incoming().amount == best10RewardAmountForWinner(get(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)).data) &&
             getAfter(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)).data.rewardStatus == 'awarded' &&
+            existsAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.lastCreditedSubmissionId == incoming().referenceId
+          ) ||
+          (
+            incoming().userId == request.auth.uid &&
+            incoming().type == 'spin_win' &&
+            incoming().direction == 'credit' &&
+            incoming().feeAmount == 0 &&
+            incoming().netAmount == incoming().amount &&
+            isValidSpinRecordId(incoming().referenceId) &&
+            transactionId == 'tx_' + incoming().referenceId &&
+            !exists(/databases/$(database)/documents/spinRecords/$(incoming().referenceId)) &&
+            existsAfter(/databases/$(database)/documents/spinRecords/$(incoming().referenceId)) &&
+            getAfter(/databases/$(database)/documents/spinRecords/$(incoming().referenceId)).data.userId == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/spinRecords/$(incoming().referenceId)).data.prizeAmount > 0 &&
+            incoming().amount == getAfter(/databases/$(database)/documents/spinRecords/$(incoming().referenceId)).data.prizeAmount &&
             existsAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
             getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.lastCreditedSubmissionId == incoming().referenceId
           )
@@ -1310,6 +1566,168 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         isAdmin();
       allow delete: if isVerifiedAdminAuth() && isValidId(winnerId) && isAdmin();
+    }
+
+    // =========================================================================
+    // Daily Spin & Win Collections
+    // =========================================================================
+
+    match /spinConfig/{configId} {
+      allow get: if isSignedIn() && configId == 'global';
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && ('configId' in resource.data));
+      allow create: if isVerifiedAdminAuth() && configId == 'global' && isValidSpinConfig(incoming()) &&
+        incoming().configId == 'global' &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedAdminAuth() && configId == 'global' && isValidSpinConfig(incoming()) &&
+        incoming().configId == 'global' &&
+        incoming().updatedBy == request.auth.uid &&
+        (('createdAt' in existing() && incoming().createdAt == existing().createdAt) || incoming().createdAt == request.time) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if false;
+    }
+
+    match /spinSessions/{sessionDate} {
+      allow get: if isSignedIn() && isValidSpinSessionDate(sessionDate);
+      allow list: if isSignedIn() && ('sessionDate' in resource.data);
+      allow create: if isSignedIn() && isValidSpinSessionDate(sessionDate) && isValidSpinSession(incoming()) &&
+        incoming().sessionDate == sessionDate &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isApprovedMember() &&
+        dhakaNow().hours() >= 22 &&
+        sessionDate == dhakaDateStr(dhakaNow()) &&
+        incoming().dayType == dhakaDayType(dhakaNow()) &&
+        incoming().isEnabled == true &&
+        (!exists(/databases/$(database)/documents/spinConfig/global) || get(/databases/$(database)/documents/spinConfig/global).data.isEnabled == true) &&
+        incoming().lastSpinnerUid == request.auth.uid &&
+        incoming().lastRecordId == 'spin_' + sessionDate + '_' + request.auth.uid &&
+        incoming().participantsCount == 1 &&
+        incoming().maxSlots == spinPoolSlots(effectiveSpinPoolForDay(incoming().dayType)) &&
+        incoming().maxBudgetBdt == spinPoolBudget(effectiveSpinPoolForDay(incoming().dayType)) &&
+        !exists(/databases/$(database)/documents/spinRecords/$(incoming().lastRecordId)) &&
+        existsAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastRecordId)) &&
+        incoming().totalPayoutBdt == getAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastRecordId)).data.prizeAmount &&
+        incoming().winnerCount == (getAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastRecordId)).data.prizeAmount > 0 ? 1 : 0) &&
+        spinPoolDecrementMatches(
+          effectiveSpinPoolForDay(incoming().dayType),
+          incoming().remainingPool,
+          getAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastRecordId)).data.prizeAmount
+        );
+      allow update: if isSignedIn() && isValidSpinSessionDate(sessionDate) && isValidSpinSession(incoming()) &&
+        incoming().sessionDate == existing().sessionDate &&
+        incoming().dayType == existing().dayType &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (
+            isAdmin() &&
+            incoming().participantsCount == existing().participantsCount &&
+            incoming().winnerCount == existing().winnerCount &&
+            incoming().totalPayoutBdt == existing().totalPayoutBdt &&
+            incoming().remainingPool == existing().remainingPool &&
+            incoming().lastRecordId == existing().lastRecordId &&
+            incoming().lastSpinnerUid == existing().lastSpinnerUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isEnabled', 'updatedAt'])
+          ) ||
+          (
+            isApprovedMember() &&
+            dhakaNow().hours() >= 22 &&
+            sessionDate == dhakaDateStr(dhakaNow()) &&
+            existing().isEnabled == true &&
+            incoming().isEnabled == true &&
+            (!exists(/databases/$(database)/documents/spinConfig/global) || get(/databases/$(database)/documents/spinConfig/global).data.isEnabled == true) &&
+            existing().participantsCount < existing().maxSlots &&
+            incoming().maxSlots == existing().maxSlots &&
+            incoming().maxBudgetBdt == existing().maxBudgetBdt &&
+            incoming().participantsCount == existing().participantsCount + 1 &&
+            incoming().lastSpinnerUid == request.auth.uid &&
+            incoming().lastRecordId == 'spin_' + sessionDate + '_' + request.auth.uid &&
+            !exists(/databases/$(database)/documents/spinRecords/$(incoming().lastRecordId)) &&
+            existsAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastRecordId)) &&
+            incoming().totalPayoutBdt == existing().totalPayoutBdt + getAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastRecordId)).data.prizeAmount &&
+            incoming().totalPayoutBdt <= existing().maxBudgetBdt &&
+            incoming().winnerCount == existing().winnerCount + (getAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastRecordId)).data.prizeAmount > 0 ? 1 : 0) &&
+            spinPoolDecrementMatches(
+              existing().remainingPool,
+              incoming().remainingPool,
+              getAfter(/databases/$(database)/documents/spinRecords/$(incoming().lastRecordId)).data.prizeAmount
+            )
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /spinRecords/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && (
+        isAdmin() ||
+        resource.data.userId == request.auth.uid ||
+        resource.data.isWinner == true
+      );
+      allow list: if isBootstrappedAdmin() || isAdmin() || (
+        isSignedIn() &&
+        ('sessionDate' in resource.data) &&
+        (resource.data.userId == request.auth.uid || resource.data.isWinner == true)
+      );
+      allow create: if isSignedIn() && isValidSpinRecordId(recordId) && isValidSpinRecord(incoming()) &&
+        incoming().recordId == recordId &&
+        incoming().userId == request.auth.uid &&
+        recordId == 'spin_' + incoming().sessionDate + '_' + request.auth.uid &&
+        incoming().createdAt == request.time &&
+        isApprovedMember() &&
+        dhakaNow().hours() >= 22 &&
+        incoming().sessionDate == dhakaDateStr(dhakaNow()) &&
+        incoming().dayType == dhakaDayType(dhakaNow()) &&
+        existsAfter(/databases/$(database)/documents/spinSessions/$(incoming().sessionDate)) &&
+        getAfter(/databases/$(database)/documents/spinSessions/$(incoming().sessionDate)).data.lastRecordId == recordId &&
+        getAfter(/databases/$(database)/documents/spinSessions/$(incoming().sessionDate)).data.participantsCount == incoming().slotNumber &&
+        (
+          (
+            incoming().prizeAmount == 0 &&
+            incoming().isWinner == false &&
+            incoming().walletCredited == false &&
+            incoming().transactionId == '' &&
+            !existsAfter(/databases/$(database)/documents/transactions/$('tx_' + recordId))
+          ) ||
+          (
+            incoming().prizeAmount > 0 &&
+            incoming().isWinner == true &&
+            incoming().walletCredited == true &&
+            incoming().transactionId == 'tx_' + recordId &&
+            existsAfter(/databases/$(database)/documents/transactions/$('tx_' + recordId)) &&
+            getAfter(/databases/$(database)/documents/transactions/$('tx_' + recordId)).data.amount == incoming().prizeAmount &&
+            existsAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.lastCreditedSubmissionId == recordId
+          )
+        );
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /spinAuditLogs/{logId} {
+      allow get: if isVerifiedAdminAuth() && isValidId(logId) && isAdmin();
+      allow list: if isBootstrappedAdmin() || (isVerifiedAdminAuth() && isAdmin() && ('action' in resource.data));
+      allow create: if isSignedIn() && isValidId(logId) && isValidSpinAuditLog(incoming()) &&
+        incoming().logId == logId &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time && (
+          (
+            incoming().actorRole == 'admin' &&
+            incoming().action == 'config_updated' &&
+            isAdmin()
+          ) ||
+          (
+            incoming().action == 'spin_played' &&
+            isValidSpinRecordId(incoming().recordId) &&
+            existsAfter(/databases/$(database)/documents/spinRecords/$(incoming().recordId)) &&
+            getAfter(/databases/$(database)/documents/spinRecords/$(incoming().recordId)).data.userId == request.auth.uid &&
+            incoming().prizeAmount == getAfter(/databases/$(database)/documents/spinRecords/$(incoming().recordId)).data.prizeAmount
+          )
+        );
+      allow update: if false;
+      allow delete: if false;
     }
   }
 }

@@ -18,6 +18,11 @@
    - Members can never self-create or alter `eligibleEarnings`, `approvedTaskCount`, or `reachedAtMs`; a member can only sync their own `displayName` and `photoAssetId` on an existing `/monthlyMemberEarnings` record.
    - Assistant Admins can only increment `/monthlyMemberEarnings` when atomically coupled via `get()` (`status == 'pending'`) + `!existsAfter(/submissions/{submissionId}) && existsAfter(/transactions/tx_reward_${submissionId})` to a newly approved official `/submissions/{submissionId}` by that exact `rewardAmount`.
    - Only Main Admin (`isAdmin()`) can configure/publish `/leaderboardPeriods`, finalize `/leaderboardWinners`, record `/leaderboardAdminNotes`, purge legacy approved submissions, or reverse/recalculate earnings.
+6. **Daily Spin & Win Integrity (`Asia/Dhaka`, UTC+6, 10:00 PM BST, Max 30 Slots / ৳100 Budget)**:
+   - `/spinConfig/global` is readable by signed-in members and writable strictly by verified Main Admin (`isAdmin()`), with hard database-level bounds: `maxDailyParticipants <= 30`, `maxDailyBudgetBdt <= 100`, and each day pool (`normalPool`, `mondayPool`, `fridayPool`) strictly summing to `1..30` slots and `<= ৳100` total payout.
+   - `/spinSessions/{sessionDate}` and `/spinRecords/{recordId}` (`spin_${sessionDate}_${userId}`) enforce server `request.time + 6h` (`Asia/Dhaka`) hour `>= 22`, exact calendar date match, exact weekday rule (`normal` / `monday` / `friday`), max `30` participants, max `৳100` daily payout, and deterministic `1`-slot pool decrement matching `prizeAmount` (`0, 5, 10, 20, 50, 100`).
+   - Instant cash prizes (`5, 10, 20, 50, 100`) can ONLY credit `/wallets/{uid}` and create `/transactions/tx_spin_${sessionDate}_${uid}` inside an atomic transaction creating `/spinRecords/spin_${sessionDate}_${uid}` and updating `/spinSessions/{sessionDate}`; `Thanks` (`0`) creates zero wallet credit or ledger transaction.
+   - Historical `/spinSessions` and `/spinRecords` are immutable (`allow delete: if false`) so daily counter resets on new calendar days never destroy past records.
 
 ---
 
@@ -47,4 +52,7 @@
     Approved member `member_1` attempts an unfiltered `getDocs(collection(db, "customTasks"))`.
 12. **Payload 12 — Member Leaderboard Score Spoofing & Reward Tampering (`monthlyMemberEarnings` / `leaderboardPeriods`)**:
     Member or Assistant Admin attempts to forge `/monthlyMemberEarnings/2026-10_member_1` with inflated `eligibleEarnings` or modify `/leaderboardPeriods/2026-10`.
-
+13. **Payload 13 — Forged Spin Win Credit / Daily Budget Overflow (`spinRecords` / `transactions` / `wallets`)**:
+    Member attempts to create `/spinRecords/spin_2026-11-30_member_1` directly with `prizeAmount: 100` without decrementing `/spinSessions/2026-11-30`, or attempts to exceed 30 participants / ৳100 daily budget, or credit `tx_spin_*` for another member.
+14. **Payload 14 — Unauthorized Spin Config Tampering (`spinConfig/global`)**:
+    Member or Assistant Admin attempts to edit `/spinConfig/global`, or Main Admin attempts to set `maxDailyBudgetBdt > 100` or `maxDailyParticipants > 30`.

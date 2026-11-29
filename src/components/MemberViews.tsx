@@ -23,6 +23,7 @@ import {
   Search,
   Send,
   ShieldAlert,
+  Sparkles,
   Trash2,
   Trophy,
   Upload,
@@ -36,6 +37,7 @@ import {
   getDhakaMonthKey,
   getUnreversedRewardTransactions,
 } from '../lib/leaderboard';
+import { getDhakaSpinDateParts } from '../lib/spin';
 import {
   apiRequest,
   formatBdt,
@@ -158,6 +160,7 @@ export function MemberDashboardView({
 
   const recentTransactions = useMemo(() => transactions.slice(0, 5), [transactions]);
   const currentDhakaMonth = useMemo(() => getDhakaMonthBounds(getDhakaMonthKey()), []);
+  const dhakaSpin = useMemo(() => getDhakaSpinDateParts(), []);
 
   return (
     <div className="space-y-6">
@@ -208,6 +211,14 @@ export function MemberDashboardView({
           >
             <Trophy className="w-4 h-4 text-amber-300" />
             <span>Best 10</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('spin')}
+            className="min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-pink-500/25 to-amber-500/20 hover:from-pink-500/35 hover:to-amber-500/30 border border-pink-400/45 text-xs sm:text-sm font-semibold text-pink-100 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Sparkles className="w-4 h-4 text-pink-300" />
+            <span>ডেইলি স্পিন</span>
           </button>
           <button
             type="button"
@@ -351,8 +362,40 @@ export function MemberDashboardView({
         </button>
       </div>
 
-      {/* Best 10 Monthly Leaderboard & Custom Task Feature Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {/* Daily Spin & Win, Best 10 & Custom Task Feature Row */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {/* Daily Spin & Win Quick Access Card */}
+        <div className="rounded-2xl bg-gradient-to-r from-[#2A103D] via-[#171842] to-[#0D1730] border border-pink-400/40 p-4 sm:p-5 flex flex-col justify-between gap-4">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-pink-500/20 border border-pink-400/40 flex items-center justify-center text-pink-300 shrink-0">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm sm:text-base font-bold text-white">দৈনিক স্পিন ও জিতুন</h2>
+                <span className="px-2 py-0.5 rounded-md bg-pink-500/15 border border-pink-400/35 text-[10px] font-semibold text-pink-200">
+                  রাত ১০টা · ৩০ স্লট
+                </span>
+              </div>
+              <p className="text-xs text-sky-200/80 mt-0.5 leading-relaxed">
+                {dhakaSpin.dayType === 'friday'
+                  ? 'আজ শুক্রবার মেগা স্পিন! সর্বোচ্চ ১০০ টাকা ইনস্ট্যান্ট ওয়ালেট বোনাস।'
+                  : dhakaSpin.dayType === 'monday'
+                  ? 'আজ সোমবার স্পেশাল স্পিন! ২ জন জিতবেন ৫০ টাকা করে।'
+                  : 'প্রতিদিন রাত ১০টায় স্পিন করে জিতে নিন ৫ থেকে ১০০ টাকা — সরাসরি ওয়ালেটে!'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('spin')}
+            className="min-h-[44px] w-full px-4 rounded-xl bg-gradient-to-r from-pink-500 to-amber-400 hover:from-pink-400 hover:to-amber-300 text-slate-950 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>স্পিন ও জিতুন ওপেন করুন</span>
+          </button>
+        </div>
+
         {/* Best 10 Monthly Leaderboard Menu Card */}
         <div className="rounded-2xl bg-gradient-to-r from-[#1A1A3A] via-[#101C3D] to-[#0D1730] border border-amber-400/35 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5 min-w-0">
@@ -1746,7 +1789,8 @@ export function MemberWalletView({
         (t) =>
           t.type === 'task_reward' ||
           t.type === 'custom_task_reward' ||
-          t.type === 'leaderboard_reward'
+          t.type === 'leaderboard_reward' ||
+          t.type === 'spin_win'
       );
     }
     if (txFilter === 'withdrawals') {
@@ -1873,6 +1917,8 @@ export function MemberWalletView({
                         ? 'Custom Task Payment Credit'
                         : tx.type === 'leaderboard_reward'
                         ? 'Best 10 Monthly Reward'
+                        : tx.type === 'spin_win'
+                        ? 'Spin Win (ডেইলি স্পিন ও জিতুন)'
                         : tx.type === 'earning_reversal'
                         ? 'Admin Earning Reversal'
                         : tx.type === 'withdrawal_request'

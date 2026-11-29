@@ -41,7 +41,27 @@ import {
   sanitizeFirestoreId,
   sanitizeMemberCode,
 } from './src/lib/leaderboard.ts';
-import type { UserProfile, WalletTransaction } from './src/types.ts';
+import type {
+  SpinPoolCounts,
+  SpinPrizeAmount,
+  UserProfile,
+  WalletTransaction,
+} from './src/types.ts';
+import {
+  SPIN_MAX_DAILY_BUDGET_BDT,
+  SPIN_MAX_DAILY_PARTICIPANTS,
+  SPIN_MESSAGES_BN,
+  SPIN_OPEN_HOUR_DHAKA,
+  buildSpinRecordId,
+  buildSpinTxId,
+  computePoolStats,
+  getDhakaSpinDateParts,
+  getInitialPoolForDayType,
+  getSpinPrizeLabelBn,
+  normalizeSpinPool,
+  selectRandomPrizeFromPool,
+  validateStrictSpinPool,
+} from './src/lib/spin.ts';
 
 dotenv.config();
 
@@ -3905,6 +3925,380 @@ async function startServer() {
           deletedLogsAndExtras,
           deletedMediaAssets: seenScreenshotIds.size + seenAvatarIds.size,
         });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // 17. Approved Member: Play Daily Spin & Win (10:00 PM BST, Max 30 Slots, Max ৳100 Daily Pool)
+  app.post(
+    '/api/spin/play',
+    requireVerifiedAuth,
+    async (req: AuthedRequest, res: Response, next: NextFunction) => {
+      try {
+        const caller = req.authUser!;
+        const nowMs = Date.now();
+        const dhaka = getDhakaSpinDateParts(nowMs);
+        const nowIso = new Date(nowMs).toISOString();
+
+        if (!dhaka.isOpenWindow) {
+          throw new HttpError(403, SPIN_MESSAGES_BN.beforeOpen);
+        }
+
+        const recordId = buildSpinRecordId(dhaka.sessionDate, caller.uid);
+        const txId = buildSpinTxId(dhaka.sessionDate, caller.uid);
+        const logId = generateDocId('spinlog');
+
+        const outcome = await runAtomicTransaction(caller.idToken, async (tx) => {
+          const [configDoc, sessionDoc, existingRecordDoc, userDoc, walletDoc] = await Promise.all([
+            tx.get('spinConfig', 'global'),
+            tx.get('spinSessions', dhaka.sessionDate),
+            tx.get('spinRecords', recordId),
+            tx.get('users', caller.uid),
+            tx.get('wallets', caller.uid),
+          ]);
+
+          if (!userDoc || userDoc.data.status !== 'approved') {
+            throw new HttpError(403, 'স্পিন করার জন্য আপনার অ্যাকাউন্টটি অনুমোদিত হতে হবে।');
+          }
+
+          if (configDoc && configDoc.data.isEnabled === false) {
+            throw new HttpError(403, SPIN_MESSAGES_BN.disabledByAdmin);
+          }
+
+          if (existingRecordDoc) {
+            throw new HttpError(409, SPIN_MESSAGES_BN.alreadySpun);
+          }
+
+          if (sessionDoc && sessionDoc.data.isEnabled === false) {
+            throw new HttpError(403, SPIN_MESSAGES_BN.disabledByAdmin);
+          }
+
+          const configForPool = configDoc
+            ? {
+                normalPool: configDoc.data.normalPool as SpinPoolCounts,
+                mondayPool: configDoc.data.mondayPool as SpinPoolCounts,
+                fridayPool: configDoc.data.fridayPool as SpinPoolCounts,
+              }
+            : null;
+
+          const basePool = getInitialPoolForDayType(dhaka.dayType, configForPool);
+          const baseStats = computePoolStats(basePool);
+          const maxSlots = sessionDoc
+            ? Math.min(SPIN_MAX_DAILY_PARTICIPANTS, Number(sessionDoc.data.maxSlots || baseStats.totalSlots))
+            : Math.min(SPIN_MAX_DAILY_PARTICIPANTS, baseStats.totalSlots);
+          const maxBudgetBdt = sessionDoc
+            ? Math.min(SPIN_MAX_DAILY_BUDGET_BDT, Number(sessionDoc.data.maxBudgetBdt ?? baseStats.totalBudgetBdt))
+            : Math.min(SPIN_MAX_DAILY_BUDGET_BDT, baseStats.totalBudgetBdt);
+
+          const prevParticipants = sessionDoc ? Number(sessionDoc.data.participantsCount || 0) : 0;
+          if (prevParticipants >= maxSlots) {
+            throw new HttpError(409, SPIN_MESSAGES_BN.slotsFull);
+          }
+
+          const currentPool: SpinPoolCounts = sessionDoc
+            ? {
+                p0: Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p0 ?? 0),
+                p5: Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p5 ?? 0),
+                p10: Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p10 ?? 0),
+                p20: Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p20 ?? 0),
+                p50: Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p50 ?? 0),
+                p100: Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p100 ?? 0),
+              }
+            : basePool;
+
+          const { prizeAmount, nextPool } = selectRandomPrizeFromPool(currentPool, (max) =>
+            crypto.randomInt(0, max)
+          );
+          const prizeLabel = getSpinPrizeLabelBn(prizeAmount);
+          const isWinner = prizeAmount > 0;
+          const nextParticipants = prevParticipants + 1;
+          const prevWinners = sessionDoc ? Number(sessionDoc.data.winnerCount || 0) : 0;
+          const prevPayout = sessionDoc ? Number(sessionDoc.data.totalPayoutBdt || 0) : 0;
+
+          if (prevPayout + prizeAmount > maxBudgetBdt) {
+            throw new HttpError(409, SPIN_MESSAGES_BN.slotsFull);
+          }
+
+          const memberId = String(userDoc.data.memberId || 'MTS-000000');
+          const memberName = String(userDoc.data.fullName || 'Member').slice(0, 300) || 'Member';
+          const photoAssetId = sanitizeFirestoreId(userDoc.data.photoAssetId, '');
+          const actorRole =
+            userDoc.data.role === 'admin' || userDoc.data.role === 'assistant_admin'
+              ? userDoc.data.role
+              : 'member';
+
+          const writes: RestWriteOperation[] = [];
+
+          const nextSessionData = {
+            sessionDate: dhaka.sessionDate,
+            dayType: dhaka.dayType,
+            isEnabled: true,
+            maxSlots,
+            maxBudgetBdt,
+            participantsCount: nextParticipants,
+            winnerCount: prevWinners + (isWinner ? 1 : 0),
+            totalPayoutBdt: prevPayout + prizeAmount,
+            remainingPool: nextPool,
+            lastRecordId: recordId,
+            lastSpinnerUid: caller.uid,
+          };
+
+          if (sessionDoc) {
+            writes.push(
+              buildReplaceUpdateWrite(
+                'spinSessions',
+                dhaka.sessionDate,
+                {
+                  ...nextSessionData,
+                  createdAt: preserveTimestamp(sessionDoc.raw, 'createdAt'),
+                },
+                sessionDoc.updateTime
+              )
+            );
+          } else {
+            writes.push(
+              buildCreateWrite('spinSessions', dhaka.sessionDate, nextSessionData, [
+                'createdAt',
+                'updatedAt',
+              ])
+            );
+          }
+
+          const recordData = {
+            recordId,
+            sessionDate: dhaka.sessionDate,
+            userId: caller.uid,
+            memberId,
+            memberName,
+            photoAssetId,
+            dayType: dhaka.dayType,
+            prizeAmount,
+            prizeLabel,
+            isWinner,
+            slotNumber: nextParticipants,
+            walletCredited: isWinner,
+            transactionId: isWinner ? txId : '',
+            spunAtDhaka: dhaka.formattedDhakaDateTime,
+          };
+
+          writes.push(buildCreateWrite('spinRecords', recordId, recordData, ['createdAt']));
+
+          writes.push(
+            buildCreateWrite(
+              'spinAuditLogs',
+              logId,
+              {
+                logId,
+                actorUid: caller.uid,
+                actorRole,
+                action: 'spin_played',
+                sessionDate: dhaka.sessionDate,
+                recordId,
+                prizeAmount,
+                walletTransactionId: isWinner ? txId : '',
+                summary: `${memberId} (${memberName}) spun slot #${nextParticipants}/${maxSlots} on ${dhaka.sessionDate} (${dhaka.dayType}) -> ${prizeAmount} BDT`.slice(
+                  0,
+                  480
+                ),
+              },
+              ['createdAt']
+            )
+          );
+
+          if (isWinner) {
+            writes.push(
+              buildCreateWrite(
+                'transactions',
+                txId,
+                {
+                  transactionId: txId,
+                  userId: caller.uid,
+                  memberId,
+                  type: 'spin_win',
+                  amount: prizeAmount,
+                  feeAmount: 0,
+                  netAmount: prizeAmount,
+                  direction: 'credit',
+                  description: `ডেইলি স্পিন ও জিতুন পুরস্কার (${dhaka.sessionDate}): ৳${prizeAmount}`,
+                  referenceId: recordId,
+                  taskCode: dhaka.sessionDate,
+                  taskName: `Daily Spin (${dhaka.dayType})`,
+                  submissionId: recordId,
+                  approvedAt: nowIso,
+                },
+                ['createdAt']
+              )
+            );
+
+            if (walletDoc) {
+              writes.push(
+                buildReplaceUpdateWrite(
+                  'wallets',
+                  caller.uid,
+                  {
+                    ...walletDoc.data,
+                    availableBalance: Number(walletDoc.data.availableBalance || 0) + prizeAmount,
+                    totalEarnings: Number(walletDoc.data.totalEarnings || 0) + prizeAmount,
+                    lastCreditedSubmissionId: recordId,
+                    createdAt: preserveTimestamp(walletDoc.raw, 'createdAt'),
+                  },
+                  walletDoc.updateTime
+                )
+              );
+            } else {
+              writes.push(
+                buildCreateWrite(
+                  'wallets',
+                  caller.uid,
+                  {
+                    userId: caller.uid,
+                    memberId,
+                    availableBalance: prizeAmount,
+                    totalEarnings: prizeAmount,
+                    totalWithdrawals: 0,
+                    totalWithdrawalFees: 0,
+                    reservedWithdrawals: 0,
+                    lastWithdrawalId: '',
+                    lastCreditedSubmissionId: recordId,
+                  },
+                  ['createdAt', 'updatedAt']
+                )
+              );
+            }
+
+            writes.push(
+              buildReplaceUpdateWrite(
+                'users',
+                caller.uid,
+                {
+                  ...userDoc.data,
+                  totalEarnings: Number(userDoc.data.totalEarnings || 0) + prizeAmount,
+                  createdAt: preserveTimestamp(userDoc.raw, 'createdAt'),
+                },
+                userDoc.updateTime
+              )
+            );
+          }
+
+          return {
+            writes,
+            result: {
+              record: recordData,
+              messageBn: isWinner
+                ? SPIN_MESSAGES_BN.winResult(prizeAmount)
+                : SPIN_MESSAGES_BN.thanksResult,
+            },
+          };
+        });
+
+        res.json({
+          ok: true,
+          record: outcome.record,
+          messageBn: outcome.messageBn,
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // 18. Main Admin: Update Daily Spin & Win Config (Bounded <= 30 slots & <= ৳100 budget)
+  app.post(
+    '/api/admin/spin/config',
+    requireVerifiedAuth,
+    async (req: AuthedRequest, res: Response, next: NextFunction) => {
+      try {
+        const admin = req.authUser!;
+        await assertCallerIsAdmin(admin);
+
+        const isEnabled = Boolean(req.body?.isEnabled);
+        const normalPool = validateStrictSpinPool(req.body?.normalPool, 'Normal Days');
+        const mondayPool = validateStrictSpinPool(req.body?.mondayPool, 'Monday Special');
+        const fridayPool = validateStrictSpinPool(req.body?.fridayPool, 'Friday Mega');
+
+        const dhaka = getDhakaSpinDateParts(Date.now());
+        const logId = generateDocId('spinlog');
+
+        await runAtomicTransaction(admin.idToken, async (tx) => {
+          const [configDoc, todaySessionDoc] = await Promise.all([
+            tx.get('spinConfig', 'global'),
+            tx.get('spinSessions', dhaka.sessionDate),
+          ]);
+
+          const cfgPayload = {
+            configId: 'global',
+            isEnabled,
+            openHourDhaka: SPIN_OPEN_HOUR_DHAKA,
+            maxDailyParticipants: SPIN_MAX_DAILY_PARTICIPANTS,
+            maxDailyBudgetBdt: SPIN_MAX_DAILY_BUDGET_BDT,
+            normalPool: normalizeSpinPool(normalPool, normalPool),
+            mondayPool: normalizeSpinPool(mondayPool, mondayPool),
+            fridayPool: normalizeSpinPool(fridayPool, fridayPool),
+            updatedBy: admin.uid,
+          };
+
+          const writes: RestWriteOperation[] = [];
+          if (configDoc) {
+            writes.push(
+              buildReplaceUpdateWrite(
+                'spinConfig',
+                'global',
+                {
+                  ...cfgPayload,
+                  createdAt: preserveTimestamp(configDoc.raw, 'createdAt'),
+                },
+                configDoc.updateTime
+              )
+            );
+          } else {
+            writes.push(
+              buildCreateWrite('spinConfig', 'global', cfgPayload, ['createdAt', 'updatedAt'])
+            );
+          }
+
+          if (todaySessionDoc && Boolean(todaySessionDoc.data.isEnabled) !== isEnabled) {
+            writes.push(
+              buildReplaceUpdateWrite(
+                'spinSessions',
+                dhaka.sessionDate,
+                {
+                  ...todaySessionDoc.data,
+                  isEnabled,
+                  createdAt: preserveTimestamp(todaySessionDoc.raw, 'createdAt'),
+                },
+                todaySessionDoc.updateTime
+              )
+            );
+          }
+
+          writes.push(
+            buildCreateWrite(
+              'spinAuditLogs',
+              logId,
+              {
+                logId,
+                actorUid: admin.uid,
+                actorRole: 'admin',
+                action: 'config_updated',
+                sessionDate: dhaka.sessionDate,
+                recordId: 'global',
+                prizeAmount: 0,
+                walletTransactionId: '',
+                summary: `Admin ${admin.email} updated Daily Spin & Win config (enabled=${isEnabled})`.slice(
+                  0,
+                  480
+                ),
+              },
+              ['createdAt']
+            )
+          );
+
+          return { writes, result: true };
+        });
+
+        res.json({ ok: true });
       } catch (err) {
         next(err);
       }

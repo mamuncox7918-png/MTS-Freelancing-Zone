@@ -539,6 +539,74 @@ export async function runFirestoreRulesAudit(emulatorHost = '127.0.0.1', emulato
 
     // Positive Assertion C: Main Admin can purge legacy approved submissions
     await assertSucceeds(deleteDoc(doc(realAdminDb, 'submissions', 'sub_done')));
+
+    // Dirty Dozen #13: Forged Spin Win credit without atomic spinSessions pool decrement
+    await assertFails(
+      setDoc(doc(member1Db, 'spinRecords', 'spin_2026-11-30_member_1'), {
+        recordId: 'spin_2026-11-30_member_1',
+        sessionDate: '2026-11-30',
+        userId: 'member_1',
+        memberId: 'MTS-100001',
+        memberName: 'Approved Member One',
+        photoAssetId: '',
+        dayType: 'monday',
+        prizeAmount: 100,
+        prizeLabel: '১০০ টাকা',
+        isWinner: true,
+        slotNumber: 1,
+        walletCredited: true,
+        transactionId: 'tx_spin_2026-11-30_member_1',
+        spunAtDhaka: '2026-11-30 22:05:00 BST',
+        createdAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      setDoc(doc(member1Db, 'transactions', 'tx_spin_2026-11-30_member_1'), {
+        transactionId: 'tx_spin_2026-11-30_member_1',
+        userId: 'member_1',
+        memberId: 'MTS-100001',
+        type: 'spin_win',
+        amount: 100,
+        feeAmount: 0,
+        netAmount: 100,
+        direction: 'credit',
+        description: 'Forged spin win',
+        referenceId: 'spin_2026-11-30_member_1',
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    // Dirty Dozen #14: Unauthorized Spin Config write & budget overflow (>100 BDT / >30 slots)
+    await assertFails(
+      setDoc(doc(member1Db, 'spinConfig', 'global'), {
+        configId: 'global',
+        isEnabled: true,
+        openHourDhaka: 22,
+        maxDailyParticipants: 30,
+        maxDailyBudgetBdt: 100,
+        normalPool: { p0: 16, p5: 10, p10: 3, p20: 1, p50: 0, p100: 0 },
+        mondayPool: { p0: 28, p5: 0, p10: 0, p20: 0, p50: 2, p100: 0 },
+        fridayPool: { p0: 29, p5: 0, p10: 0, p20: 0, p50: 0, p100: 1 },
+        updatedBy: 'member_1',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      setDoc(doc(realAdminDb, 'spinConfig', 'global'), {
+        configId: 'global',
+        isEnabled: true,
+        openHourDhaka: 22,
+        maxDailyParticipants: 30,
+        maxDailyBudgetBdt: 500,
+        normalPool: { p0: 0, p5: 0, p10: 0, p20: 0, p50: 0, p100: 5 },
+        mondayPool: { p0: 28, p5: 0, p10: 0, p20: 0, p50: 2, p100: 0 },
+        fridayPool: { p0: 29, p5: 0, p10: 0, p20: 0, p50: 0, p100: 1 },
+        updatedBy: 'admin_1',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
   } finally {
     await testEnv.cleanup();
   }

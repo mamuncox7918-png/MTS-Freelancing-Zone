@@ -644,7 +644,8 @@
             "task_approved",
             "task_rejected",
             "earning_reversed",
-            "leaderboard_reward"
+            "leaderboard_reward",
+            "spin_win"
           ],
           "maxLength": 30
         },
@@ -795,6 +796,7 @@
             "task_reward",
             "custom_task_reward",
             "leaderboard_reward",
+            "spin_win",
             "earning_reversal",
             "withdrawal_request",
             "withdrawal_paid",
@@ -1530,6 +1532,154 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SpinPoolCounts": {
+      "title": "SpinPoolCounts",
+      "description": "Prize pool counts across Thanks (0 BDT), 5, 10, 20, 50, and 100 BDT.",
+      "type": "object",
+      "properties": {
+        "p0": { "type": "number", "description": "Number of Thanks (0 BDT) slots." },
+        "p5": { "type": "number", "description": "Number of 5 BDT slots." },
+        "p10": { "type": "number", "description": "Number of 10 BDT slots." },
+        "p20": { "type": "number", "description": "Number of 20 BDT slots." },
+        "p50": { "type": "number", "description": "Number of 50 BDT slots." },
+        "p100": { "type": "number", "description": "Number of 100 BDT slots." }
+      },
+      "required": ["p0", "p5", "p10", "p20", "p50", "p100"]
+    },
+    "SpinConfig": {
+      "title": "SpinConfig",
+      "description": "Global Daily Spin & Win configuration controlled exclusively by Main Admin.",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string", "enum": ["global"], "maxLength": 20 },
+        "isEnabled": { "type": "boolean" },
+        "openHourDhaka": { "type": "number" },
+        "maxDailyParticipants": { "type": "number" },
+        "maxDailyBudgetBdt": { "type": "number" },
+        "normalPool": { "$ref": "#/entities/SpinPoolCounts" },
+        "mondayPool": { "$ref": "#/entities/SpinPoolCounts" },
+        "fridayPool": { "$ref": "#/entities/SpinPoolCounts" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "configId",
+        "isEnabled",
+        "openHourDhaka",
+        "maxDailyParticipants",
+        "maxDailyBudgetBdt",
+        "normalPool",
+        "mondayPool",
+        "fridayPool",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SpinSession": {
+      "title": "SpinSession",
+      "description": "Daily Spin & Win session ledger keyed by Asia/Dhaka date YYYY-MM-DD.",
+      "type": "object",
+      "properties": {
+        "sessionDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "dayType": { "type": "string", "enum": ["normal", "monday", "friday"], "maxLength": 15 },
+        "isEnabled": { "type": "boolean" },
+        "maxSlots": { "type": "number" },
+        "maxBudgetBdt": { "type": "number" },
+        "participantsCount": { "type": "number" },
+        "winnerCount": { "type": "number" },
+        "totalPayoutBdt": { "type": "number" },
+        "remainingPool": { "$ref": "#/entities/SpinPoolCounts" },
+        "lastRecordId": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "lastSpinnerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sessionDate",
+        "dayType",
+        "isEnabled",
+        "maxSlots",
+        "maxBudgetBdt",
+        "participantsCount",
+        "winnerCount",
+        "totalPayoutBdt",
+        "remainingPool",
+        "lastRecordId",
+        "lastSpinnerUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SpinRecord": {
+      "title": "SpinRecord",
+      "description": "Immutable per-member, per-day Spin & Win outcome record.",
+      "type": "object",
+      "properties": {
+        "recordId": { "type": "string", "minLength": 10, "maxLength": 128 },
+        "sessionDate": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberId": { "type": "string", "minLength": 6, "maxLength": 20 },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "photoAssetId": { "type": "string", "maxLength": 128 },
+        "dayType": { "type": "string", "enum": ["normal", "monday", "friday"], "maxLength": 15 },
+        "prizeAmount": { "type": "number" },
+        "prizeLabel": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "isWinner": { "type": "boolean" },
+        "slotNumber": { "type": "number" },
+        "walletCredited": { "type": "boolean" },
+        "transactionId": { "type": "string", "maxLength": 128 },
+        "spunAtDhaka": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "recordId",
+        "sessionDate",
+        "userId",
+        "memberId",
+        "memberName",
+        "photoAssetId",
+        "dayType",
+        "prizeAmount",
+        "prizeLabel",
+        "isWinner",
+        "slotNumber",
+        "walletCredited",
+        "transactionId",
+        "spunAtDhaka",
+        "createdAt"
+      ]
+    },
+    "SpinAuditLog": {
+      "title": "SpinAuditLog",
+      "description": "Immutable Spin & Win audit trail for spin plays and admin config updates.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorRole": { "type": "string", "enum": ["member", "admin", "assistant_admin"], "maxLength": 20 },
+        "action": { "type": "string", "enum": ["spin_played", "config_updated"], "maxLength": 30 },
+        "sessionDate": { "type": "string", "maxLength": 20 },
+        "recordId": { "type": "string", "maxLength": 128 },
+        "prizeAmount": { "type": "number" },
+        "walletTransactionId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 3, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "logId",
+        "actorUid",
+        "actorRole",
+        "action",
+        "sessionDate",
+        "recordId",
+        "prizeAmount",
+        "walletTransactionId",
+        "summary",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -1571,7 +1721,7 @@
     },
     "/transactions/{transactionId}": {
       "schema": { "$ref": "#/entities/WalletTransaction" },
-      "description": "Immutable ledger history of official rewards, custom task rewards, reversals, withdrawal deductions, payouts, and refunds."
+      "description": "Immutable ledger history of official rewards, custom task rewards, spin wins, reversals, withdrawal deductions, payouts, and refunds."
     },
     "/withdrawals/{withdrawalId}": {
       "schema": { "$ref": "#/entities/WithdrawalRequest" },
@@ -1600,6 +1750,22 @@
     "/leaderboardAdminNotes/{winnerId}": {
       "schema": { "$ref": "#/entities/LeaderboardWinnerAdminMeta" },
       "description": "Main Admin-exclusive private delivery notes and member code records for Best 10 winners."
+    },
+    "/spinConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SpinConfig" },
+      "description": "Global Daily Spin & Win feature toggle and strictly bounded pool configuration."
+    },
+    "/spinSessions/{sessionDate}": {
+      "schema": { "$ref": "#/entities/SpinSession" },
+      "description": "Daily Spin & Win session slot counters, payout totals, and remaining prize pool keyed by Asia/Dhaka date."
+    },
+    "/spinRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/SpinRecord" },
+      "description": "Immutable per-member, per-session spin result records (non-PII)."
+    },
+    "/spinAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SpinAuditLog" },
+      "description": "Immutable audit log for Daily Spin & Win plays and admin config updates."
     }
   }
 }

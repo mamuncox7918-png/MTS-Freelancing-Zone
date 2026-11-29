@@ -14,6 +14,7 @@ import {
   LogOut,
   Send,
   ShieldCheck,
+  Sparkles,
   Trophy,
   UserCheck,
   UserCircle2,
@@ -53,6 +54,7 @@ import {
   ProofSubmissionsView,
 } from './components/MemberViews';
 import { Best10View } from './components/Best10View';
+import { SpinWheelView } from './components/SpinWheelView';
 import { AdminPanel, AdminTab } from './components/AdminPanel';
 import { AssistantAdminPanel, AssistantAdminTab } from './components/AssistantAdminPanel';
 import { AvatarDisplay } from './components/MediaView';
@@ -205,6 +207,7 @@ function AdminOnlyWorkspace({
   }[] = [
     { id: 'overview', label: 'Overview', icon: ShieldCheck },
     { id: 'best_10', label: 'Best 10 Leaderboard', icon: Trophy },
+    { id: 'spin', label: 'Daily Spin & Win', icon: Sparkles },
     { id: 'members', label: 'Members', icon: Users },
     { id: 'assistants', label: 'Assistant Admins', icon: UserCheck },
     { id: 'tasks', label: 'Manage Tasks', icon: Layers },
@@ -324,7 +327,10 @@ function AdminOnlyWorkspace({
           const isActive =
             adminTab === tab.id ||
             (tab.id === 'overview' &&
-              (adminTab === 'tasks' || adminTab === 'assistants' || adminTab === 'best_10'));
+              (adminTab === 'tasks' ||
+                adminTab === 'assistants' ||
+                adminTab === 'best_10' ||
+                adminTab === 'spin'));
           return (
             <button
               key={tab.id}
@@ -587,7 +593,8 @@ function MemberOnlyWorkspace({
     activeTab === 'proof' ||
     activeTab === 'profile';
   const needsCustomTasks = activeTab === 'home' || activeTab === 'custom_task';
-  const needsTransactions = activeTab !== 'best_10' && activeTab !== 'withdraw';
+  const needsTransactions =
+    activeTab !== 'best_10' && activeTab !== 'withdraw' && activeTab !== 'spin';
   const needsWithdrawals = activeTab === 'home' || activeTab === 'withdraw';
 
   useEffect(() => {
@@ -662,6 +669,7 @@ function MemberOnlyWorkspace({
   }[] = [
     { id: 'home', label: 'Dashboard', icon: Home },
     { id: 'best_10', label: 'Best 10', icon: Trophy },
+    { id: 'spin', label: 'Daily Spin (স্পিন)', icon: Sparkles },
     { id: 'tasks', label: 'Available Tasks', icon: Layers },
     { id: 'custom_task', label: 'Custom Task Submission', icon: FilePlus2 },
     { id: 'completed', label: 'Completed Tasks', icon: Award },
@@ -735,28 +743,41 @@ function MemberOnlyWorkspace({
       </aside>
 
       {/* Mobile Compact Top App Bar */}
-      <header className="lg:hidden sticky top-0 z-30 h-12 px-4 bg-[#070E20]/90 backdrop-blur-md border-b border-white/10 flex items-center justify-between gap-4">
+      <header className="lg:hidden sticky top-0 z-30 h-12 px-3 bg-[#070E20]/90 backdrop-blur-md border-b border-white/10 flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setActiveTab('home')}
-          className="text-sm font-bold tracking-tight text-white whitespace-nowrap shrink-0 flex items-center gap-2"
+          className="text-sm font-bold tracking-tight text-white flex items-center gap-2 min-w-0"
         >
-          <BrandLogoMark className="w-7 h-7 rounded-full text-[10px]" />
-          <span>MTS Freelancing Zone</span>
+          <BrandLogoMark className="w-7 h-7 rounded-full text-[10px] shrink-0" />
+          <span className="truncate">MTS Freelancing Zone</span>
         </button>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
+            onClick={() => setActiveTab('spin')}
+            className={`min-h-[34px] px-2 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+              activeTab === 'spin'
+                ? 'bg-pink-500 text-white border-pink-400'
+                : 'bg-pink-500/15 hover:bg-pink-500/25 border-pink-400/35 text-pink-200'
+            }`}
+            aria-label="Open Daily Spin and Win"
+          >
+            <Sparkles className="w-3 h-3" />
+            <span>স্পিন</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('best_10')}
-            className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+            className={`min-h-[34px] px-2 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
               activeTab === 'best_10'
                 ? 'bg-amber-400 text-slate-950 border-amber-300'
                 : 'bg-amber-400/15 hover:bg-amber-400/25 border-amber-400/35 text-amber-200'
             }`}
             aria-label="Open Best 10 Monthly Leaderboard"
           >
-            <Trophy className="w-3.5 h-3.5" />
+            <Trophy className="w-3 h-3" />
             <span>Best 10</span>
           </button>
           <PWAInstallButton compact />
@@ -779,6 +800,8 @@ function MemberOnlyWorkspace({
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 py-5 sm:px-6 lg:px-8 lg:py-8 pb-24 lg:pb-10">
         {activeTab === 'best_10' ? (
           <Best10View currentUserUid={profile.uid} onNavigate={setActiveTab} />
+        ) : activeTab === 'spin' ? (
+          <SpinWheelView profile={profile} wallet={wallet} onNavigate={setActiveTab} />
         ) : activeTab === 'tasks' ? (
           <MemberTasksView
             tasks={tasks}

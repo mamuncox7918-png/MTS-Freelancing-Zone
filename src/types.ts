@@ -123,7 +123,8 @@ export type NotificationType =
   | 'task_approved'
   | 'task_rejected'
   | 'earning_reversed'
-  | 'leaderboard_reward';
+  | 'leaderboard_reward'
+  | 'spin_win';
 
 export interface MemberNotification {
   notificationId: string;
@@ -141,6 +142,7 @@ export type TransactionType =
   | 'task_reward'
   | 'custom_task_reward'
   | 'leaderboard_reward'
+  | 'spin_win'
   | 'earning_reversal'
   | 'withdrawal_request'
   | 'withdrawal_paid'
@@ -301,6 +303,79 @@ export interface LeaderboardWinnerAdminMeta {
   updatedAt: unknown;
 }
 
+export type SpinDayType = 'normal' | 'monday' | 'friday';
+export type SpinPrizeAmount = 0 | 5 | 10 | 20 | 50 | 100;
+
+export interface SpinPoolCounts {
+  p0: number;
+  p5: number;
+  p10: number;
+  p20: number;
+  p50: number;
+  p100: number;
+}
+
+export interface SpinConfig {
+  configId: 'global';
+  isEnabled: boolean;
+  openHourDhaka: number;
+  maxDailyParticipants: number;
+  maxDailyBudgetBdt: number;
+  normalPool: SpinPoolCounts;
+  mondayPool: SpinPoolCounts;
+  fridayPool: SpinPoolCounts;
+  updatedBy: string;
+  createdAt: unknown;
+  updatedAt: unknown;
+}
+
+export interface SpinSession {
+  sessionDate: string;
+  dayType: SpinDayType;
+  isEnabled: boolean;
+  maxSlots: number;
+  maxBudgetBdt: number;
+  participantsCount: number;
+  winnerCount: number;
+  totalPayoutBdt: number;
+  remainingPool: SpinPoolCounts;
+  lastRecordId: string;
+  lastSpinnerUid: string;
+  createdAt: unknown;
+  updatedAt: unknown;
+}
+
+export interface SpinRecord {
+  recordId: string;
+  sessionDate: string;
+  userId: string;
+  memberId: string;
+  memberName: string;
+  photoAssetId: string;
+  dayType: SpinDayType;
+  prizeAmount: SpinPrizeAmount;
+  prizeLabel: string;
+  isWinner: boolean;
+  slotNumber: number;
+  walletCredited: boolean;
+  transactionId: string;
+  spunAtDhaka: string;
+  createdAt: unknown;
+}
+
+export interface SpinAuditLog {
+  logId: string;
+  actorUid: string;
+  actorRole: 'member' | 'admin' | 'assistant_admin';
+  action: 'spin_played' | 'config_updated';
+  sessionDate: string;
+  recordId: string;
+  prizeAmount: number;
+  walletTransactionId: string;
+  summary: string;
+  createdAt: unknown;
+}
+
 // Validation constants synchronized with firebase-blueprint.json & firestore.rules
 export const FIXED_WITHDRAWAL_FEE = 5;
 export const MIN_WITHDRAWAL_GROSS = 100;
@@ -315,6 +390,7 @@ export const MAX_REASON_LENGTH = 300;
 export type MemberPageTab =
   | 'home'
   | 'best_10'
+  | 'spin'
   | 'tasks'
   | 'custom_task'
   | 'completed'

@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Trophy,
   UserCheck,
@@ -34,6 +35,7 @@ import {
   getUnreversedRewardTransactions,
 } from '../lib/leaderboard';
 import { AdminBest10Section } from './AdminBest10Section';
+import { AdminSpinSection } from './AdminSpinSection';
 import { AdminInspectedMemberModal } from './AdminInspectedMemberModal';
 import { AvatarDisplay, ProofScreenshotViewer } from './MediaView';
 import {
@@ -57,6 +59,7 @@ import {
 export type AdminTab =
   | 'overview'
   | 'best_10'
+  | 'spin'
   | 'members'
   | 'assistants'
   | 'tasks'
@@ -927,6 +930,7 @@ export function AdminPanel({
   const navItems: { id: AdminTab; label: string }[] = [
     { id: 'overview', label: 'Overview' },
     { id: 'best_10', label: `Best 10 (${stats.best10Count})` },
+    { id: 'spin', label: 'Daily Spin' },
     { id: 'members', label: `Members (${stats.pendingMembers})` },
     { id: 'assistants', label: `Assistant Admins (${stats.activeAssistantsCount})` },
     { id: 'tasks', label: `Tasks (${tasks.length})` },
@@ -1073,7 +1077,7 @@ export function AdminPanel({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
             <button
               type="button"
               onClick={() => setActiveTab('best_10')}
@@ -1093,6 +1097,28 @@ export function AdminPanel({
               </div>
               <span className="min-h-[38px] px-3 rounded-xl bg-amber-400/15 text-amber-200 text-xs font-semibold inline-flex items-center shrink-0">
                 Manage Best 10
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('spin')}
+              className="text-left rounded-2xl bg-[#0D1730]/95 border border-pink-400/35 p-5 flex items-center justify-between gap-4"
+            >
+              <div>
+                <p className="text-xs text-sky-200/75 inline-flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-pink-300" />
+                  <span>Daily Spin &amp; Win</span>
+                </p>
+                <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-pink-200">
+                  10 PM · 30 Slots
+                </p>
+                <p className="mt-1 text-xs text-sky-200/60">
+                  Live winners, reports, CSV export &amp; pool rules
+                </p>
+              </div>
+              <span className="min-h-[38px] px-3 rounded-xl bg-pink-500/15 text-pink-200 text-xs font-semibold inline-flex items-center shrink-0">
+                Manage Spin
               </span>
             </button>
 
@@ -2422,6 +2448,9 @@ export function AdminPanel({
           onBanner={setBanner}
         />
       )}
+
+      {/* 11. DAILY SPIN & WIN CONTROL PANEL */}
+      {activeTab === 'spin' && <AdminSpinSection onBanner={setBanner} />}
 
       {/* MODAL: Create / Edit Task */}
       {taskModalOpen && (
