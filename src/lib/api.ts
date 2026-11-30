@@ -33,8 +33,19 @@ function toReadableError(err: unknown): Error {
         const parsed = JSON.parse(raw) as { error?: string; path?: string; operationType?: string };
         if (parsed.error) {
           if (parsed.error.includes('Missing or insufficient permissions')) {
+            const p = parsed.path || '';
+            if (p.startsWith('spinRecords') || p.startsWith('spinSessions')) {
+              return new Error(
+                'স্পিন সম্পন্ন করা যায়নি। অনুগ্রহ করে পেজ রিফ্রেশ করে রাত ১০:০০ টার পর আবার চেষ্টা করুন।'
+              );
+            }
+            if (p.startsWith('withdrawals') || p.startsWith('submissions') || p.startsWith('customTasks')) {
+              return new Error(
+                `অনুমতি পাওয়া যায়নি (${p})। অনুগ্রহ করে পেজ রিফ্রেশ করে আবার চেষ্টা করুন।`
+              );
+            }
             return new Error(
-              `Permission denied while updating ${parsed.path || 'database'}. Please refresh and verify Admin login.`
+              `Permission denied while updating ${p || 'database'}. Please refresh and verify Admin login.`
             );
           }
           return new Error(parsed.error);

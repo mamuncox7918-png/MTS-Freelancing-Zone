@@ -607,6 +607,20 @@ export async function runFirestoreRulesAudit(emulatorHost = '127.0.0.1', emulato
         updatedAt: serverTimestamp(),
       })
     );
+    await assertFails(
+      updateDoc(doc(member1Db, 'wallets', 'member_1'), {
+        availableBalance: 270,
+        totalEarnings: 270,
+        lastCreditedSubmissionId: 'spin_2026-11-30_member_1',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(member1Db, 'users', 'member_1'), {
+        totalEarnings: 270,
+        updatedAt: serverTimestamp(),
+      })
+    );
   } finally {
     await testEnv.cleanup();
   }
