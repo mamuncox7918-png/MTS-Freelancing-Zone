@@ -1776,6 +1776,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     const confirmFinalizedEdit = Boolean(body.confirmFinalizedEdit);
     const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 300) : '';
 
+    let activeStepPath = `leaderboardPeriods/${monthKey}`;
     try {
       const periodRef = doc(db, 'leaderboardPeriods', monthKey);
       const periodSnap = await getDoc(periodRef);
@@ -1793,34 +1794,36 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       }
 
       const nowIso = new Date().toISOString();
-      const ops: BatchOp[] = [];
       const existingPeriodData = periodSnap.exists()
         ? (periodSnap.data() as Record<string, unknown>)
         : undefined;
 
-      ops.push((b) =>
-        b.set(
-          periodRef,
-          buildNormalizedPeriodPayload(
-            monthKey,
-            {
-              rewardsPublished,
-              announcementDate,
-              rewardNote,
-              rewards,
-              lastSyncedAt: existingPeriodData
-                ? String(existingPeriodData.lastSyncedAt || nowIso)
-                : nowIso,
-            },
-            existingPeriodData
-          )
-        )
-      );
+      await commitBatchOpsInChunks([
+        (b) =>
+          b.set(
+            periodRef,
+            buildNormalizedPeriodPayload(
+              monthKey,
+              {
+                rewardsPublished,
+                announcementDate,
+                rewardNote,
+                rewards,
+                lastSyncedAt: existingPeriodData
+                  ? String(existingPeriodData.lastSyncedAt || nowIso)
+                  : nowIso,
+              },
+              existingPeriodData
+            )
+          ),
+      ]);
 
       if (isFinalized) {
+        activeStepPath = `leaderboardWinners/${monthKey}`;
         const winSnap = await getDocs(
           query(collection(db, 'leaderboardWinners'), where('monthKey', '==', monthKey))
         );
+        const winnerOps: BatchOp[] = [];
         for (const wDoc of winSnap.docs) {
           const wData = wDoc.data() as Record<string, unknown>;
           const winnerId = wDoc.id;
@@ -1832,7 +1835,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           const winUserId = sanitizeFirestoreId(wData.userId, '');
           if (!winUserId) continue;
 
-          ops.push((b) =>
+          winnerOps.push((b) =>
             b.set(
               doc(db, 'leaderboardWinners', winnerId),
               buildNormalizedWinnerPayload(
@@ -1857,12 +1860,14 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
             )
           );
         }
+        if (winnerOps.length > 0) {
+          await commitBatchOpsInChunks(winnerOps);
+        }
       }
 
-      await commitBatchOpsInChunks(ops);
       return { ok: true } as unknown as T;
     } catch (err) {
-      wrapPermError(err, OperationType.WRITE, `leaderboardPeriods/${monthKey}`);
+      wrapPermError(err, OperationType.WRITE, activeStepPath);
     }
   }
 
@@ -1877,6 +1882,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     const confirmFinalizedOverride = Boolean(body.confirmFinalizedOverride);
     const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 300) : '';
 
+    let activeStepPath = `leaderboardPeriods/${monthKey}`;
     try {
       const periodRef = doc(db, 'leaderboardPeriods', monthKey);
       const periodSnap = await getDoc(periodRef);
@@ -1899,11 +1905,14 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         );
       }
 
-      const [txSnap, userSnap, existingEntriesSnap] = await Promise.all([
-        getDocs(collection(db, 'transactions')),
-        getDocs(collection(db, 'users')),
-        getDocs(query(collection(db, 'monthlyMemberEarnings'), where('monthKey', '==', monthKey))),
-      ]);
+      activeStepPath = 'transactions';
+      const txSnap = await getDocs(collection(db, 'transactions'));
+      activeStepPath = 'users';
+      const userSnap = await getDocs(collection(db, 'users'));
+      activeStepPath = `monthlyMemberEarnings/${monthKey}`;
+      const existingEntriesSnap = await getDocs(
+        query(collection(db, 'monthlyMemberEarnings'), where('monthKey', '==', monthKey))
+      );
 
       const computed = computeMonthlyLeaderboardFromTransactions(
         monthKey,
@@ -1919,7 +1928,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       }
 
       const activeEntryIds = new Set<string>();
-      const ops: BatchOp[] = [];
+      const monthlyOps: BatchOp[] = [];
       let changedCount = 0;
 
       for (const stat of computed.allMemberStats) {
@@ -1939,7 +1948,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
             prev.isEligibleMember === true;
           if (!unchanged) {
             changedCount++;
-            ops.push((b) =>
+            monthlyOps.push((b) =>
               b.set(
                 entryRef,
                 buildNormalizedMonthlyEarningPayload(
@@ -1963,7 +1972,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           }
         } else {
           changedCount++;
-          ops.push((b) =>
+          monthlyOps.push((b) =>
             b.set(
               entryRef,
               buildNormalizedMonthlyEarningPayload({
@@ -1994,7 +2003,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           if (!fallbackUid || buildMonthlyEntryId(monthKey, fallbackUid) !== entryId) continue;
 
           changedCount++;
-          ops.push((b) =>
+          monthlyOps.push((b) =>
             b.set(
               doc(db, 'monthlyMemberEarnings', entryId),
               buildNormalizedMonthlyEarningPayload(
@@ -2018,41 +2027,56 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         }
       }
 
+      if (monthlyOps.length > 0) {
+        activeStepPath = `monthlyMemberEarnings/${monthKey}`;
+        await commitBatchOpsInChunks(monthlyOps);
+      }
+
       const nowIso = new Date().toISOString();
       const rewards = existingPeriodData
         ? normalizeRewardConfigs(existingPeriodData.rewards)
         : createEmptyRewardConfigs();
 
       if (!silentAutoSync) {
-        ops.push((b) =>
-          b.set(
-            periodRef,
-            buildNormalizedPeriodPayload(
-              monthKey,
-              {
-                winnerCount: isFinalized
-                  ? computed.top10.length
-                  : Number(existingPeriodData?.winnerCount || 0),
-                lastSyncedAt: nowIso,
-                rewards,
-              },
-              existingPeriodData
-            )
-          )
-        );
+        activeStepPath = `leaderboardPeriods/${monthKey}`;
+        await commitBatchOpsInChunks([
+          (b) =>
+            b.set(
+              periodRef,
+              buildNormalizedPeriodPayload(
+                monthKey,
+                {
+                  winnerCount: isFinalized
+                    ? computed.top10.length
+                    : Number(existingPeriodData?.winnerCount || 0),
+                  lastSyncedAt: nowIso,
+                  rewards,
+                },
+                existingPeriodData
+              )
+            ),
+        ]);
       }
 
       if (isFinalized && confirmFinalizedOverride) {
-        const [winSnap, noteSnap] = await Promise.all([
-          getDocs(query(collection(db, 'leaderboardWinners'), where('monthKey', '==', monthKey))),
-          getDocs(query(collection(db, 'leaderboardAdminNotes'), where('monthKey', '==', monthKey))),
-        ]);
+        activeStepPath = `leaderboardWinners/${monthKey}`;
+        const winSnap = await getDocs(
+          query(collection(db, 'leaderboardWinners'), where('monthKey', '==', monthKey))
+        );
+        activeStepPath = `leaderboardAdminNotes/${monthKey}`;
+        const noteSnap = await getDocs(
+          query(collection(db, 'leaderboardAdminNotes'), where('monthKey', '==', monthKey))
+        );
+
         const winById = new Map(
           winSnap.docs.map((w) => [w.id, w.data() as Record<string, unknown>])
         );
         const noteById = new Map(
           noteSnap.docs.map((n) => [n.id, n.data() as Record<string, unknown>])
         );
+
+        const winnerOps: BatchOp[] = [];
+        const noteOps: BatchOp[] = [];
 
         for (const row of computed.top10) {
           const winnerId = buildWinnerDocId(monthKey, row.rank);
@@ -2061,7 +2085,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           const prevNote = noteById.get(winnerId);
           const sameWinner = prevWin && prevWin.userId === row.userId;
 
-          ops.push((b) =>
+          winnerOps.push((b) =>
             b.set(
               doc(db, 'leaderboardWinners', winnerId),
               buildNormalizedWinnerPayload(
@@ -2086,7 +2110,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
             )
           );
 
-          ops.push((b) =>
+          noteOps.push((b) =>
             b.set(
               doc(db, 'leaderboardAdminNotes', winnerId),
               buildNormalizedAdminNotePayload(
@@ -2108,16 +2132,21 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         for (let r = computed.top10.length + 1; r <= 10; r++) {
           const staleId = buildWinnerDocId(monthKey, r);
           if (winById.has(staleId)) {
-            ops.push((b) => b.delete(doc(db, 'leaderboardWinners', staleId)));
+            winnerOps.push((b) => b.delete(doc(db, 'leaderboardWinners', staleId)));
           }
           if (noteById.has(staleId)) {
-            ops.push((b) => b.delete(doc(db, 'leaderboardAdminNotes', staleId)));
+            noteOps.push((b) => b.delete(doc(db, 'leaderboardAdminNotes', staleId)));
           }
         }
-      }
 
-      if (ops.length > 0) {
-        await commitBatchOpsInChunks(ops);
+        if (winnerOps.length > 0) {
+          activeStepPath = `leaderboardWinners/${monthKey}`;
+          await commitBatchOpsInChunks(winnerOps);
+        }
+        if (noteOps.length > 0) {
+          activeStepPath = `leaderboardAdminNotes/${monthKey}`;
+          await commitBatchOpsInChunks(noteOps);
+        }
       }
 
       return {
@@ -2126,11 +2155,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         eligibleMemberCount: computed.allMemberStats.length,
       } as unknown as T;
     } catch (err) {
-      wrapPermError(
-        err,
-        OperationType.WRITE,
-        silentAutoSync ? 'monthlyMemberEarnings' : `leaderboardPeriods/${monthKey}`
-      );
+      wrapPermError(err, OperationType.WRITE, activeStepPath);
     }
   }
 
@@ -2394,7 +2419,8 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       monetaryValue?: number;
     }>,
     rewards: LeaderboardRankRewardConfig[],
-    nowIso: string
+    nowIso: string,
+    onStepPath?: (path: string) => void
   ): Promise<{ creditedCount: number; totalCreditedBdt: number; stepPath: string }> {
     const bounds = getDhakaMonthBounds(targetMonthKey);
     let creditedCount = 0;
@@ -2416,6 +2442,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       if (!VALID_ID_REGEX.test(rewardTxId) || rewardTxId.length > 128) continue;
 
       stepPath = `wallets/${row.userId} (tx ${rewardTxId})`;
+      onStepPath?.(stepPath);
 
       const didCredit = await runTransaction(db, async (tx) => {
         const txRef = doc(db, 'transactions', rewardTxId);
@@ -2552,13 +2579,22 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
   ): Promise<{ winnerCount: number; creditedCount: number; totalCreditedBdt: number }> {
     const periodRef = doc(db, 'leaderboardPeriods', targetMonthKey);
     onStepPath?.(`leaderboardPeriods/${targetMonthKey}`);
+    const periodSnap = await getDoc(periodRef);
 
-    const [periodSnap, existingEntriesSnap, winSnap, noteSnap] = await Promise.all([
-      getDoc(periodRef),
-      getDocs(query(collection(db, 'monthlyMemberEarnings'), where('monthKey', '==', targetMonthKey))),
-      getDocs(query(collection(db, 'leaderboardWinners'), where('monthKey', '==', targetMonthKey))),
-      getDocs(query(collection(db, 'leaderboardAdminNotes'), where('monthKey', '==', targetMonthKey))),
-    ]);
+    onStepPath?.(`monthlyMemberEarnings/${targetMonthKey}`);
+    const existingEntriesSnap = await getDocs(
+      query(collection(db, 'monthlyMemberEarnings'), where('monthKey', '==', targetMonthKey))
+    );
+
+    onStepPath?.(`leaderboardWinners/${targetMonthKey}`);
+    const winSnap = await getDocs(
+      query(collection(db, 'leaderboardWinners'), where('monthKey', '==', targetMonthKey))
+    );
+
+    onStepPath?.(`leaderboardAdminNotes/${targetMonthKey}`);
+    const noteSnap = await getDocs(
+      query(collection(db, 'leaderboardAdminNotes'), where('monthKey', '==', targetMonthKey))
+    );
 
     const computed = computeMonthlyLeaderboardFromTransactions(
       targetMonthKey,
@@ -2573,8 +2609,8 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       ? normalizeRewardConfigs(existingPeriodData.rewards)
       : createEmptyRewardConfigs();
     const nowIso = new Date().toISOString();
-    const ops: BatchOp[] = [];
 
+    const monthlyOps: BatchOp[] = [];
     const existingByEntryId = new Map<string, Record<string, unknown>>();
     for (const d of existingEntriesSnap.docs) {
       if (VALID_ID_REGEX.test(d.id) && d.id.length <= 128) {
@@ -2588,27 +2624,37 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       if (entryId.length > 128 || !VALID_ID_REGEX.test(entryId)) continue;
       activeEntryIds.add(entryId);
       const prev = existingByEntryId.get(entryId);
-      ops.push((b) =>
-        b.set(
-          doc(db, 'monthlyMemberEarnings', entryId),
-          buildNormalizedMonthlyEarningPayload(
-            {
-              entryId,
-              monthKey: targetMonthKey,
-              userId: stat.userId,
-              displayName: stat.displayName,
-              photoAssetId: stat.photoAssetId,
-              isEligibleMember: true,
-              eligibleEarnings: stat.eligibleEarnings,
-              approvedTaskCount: stat.approvedTaskCount,
-              reachedAtMs: stat.reachedAtMs,
-              lastTransactionId: stat.lastTransactionId,
-              lastSubmissionId: stat.lastSubmissionId,
-            },
-            prev
+      const unchanged =
+        prev &&
+        Number(prev.eligibleEarnings) === stat.eligibleEarnings &&
+        Number(prev.approvedTaskCount) === stat.approvedTaskCount &&
+        Number(prev.reachedAtMs) === stat.reachedAtMs &&
+        prev.displayName === stat.displayName &&
+        sanitizeFirestoreId(prev.photoAssetId, '') === stat.photoAssetId &&
+        prev.isEligibleMember === true;
+      if (!unchanged) {
+        monthlyOps.push((b) =>
+          b.set(
+            doc(db, 'monthlyMemberEarnings', entryId),
+            buildNormalizedMonthlyEarningPayload(
+              {
+                entryId,
+                monthKey: targetMonthKey,
+                userId: stat.userId,
+                displayName: stat.displayName,
+                photoAssetId: stat.photoAssetId,
+                isEligibleMember: true,
+                eligibleEarnings: stat.eligibleEarnings,
+                approvedTaskCount: stat.approvedTaskCount,
+                reachedAtMs: stat.reachedAtMs,
+                lastTransactionId: stat.lastTransactionId,
+                lastSubmissionId: stat.lastSubmissionId,
+              },
+              prev
+            )
           )
-        )
-      );
+        );
+      }
     }
     for (const [entryId, prev] of existingByEntryId.entries()) {
       if (!activeEntryIds.has(entryId) && Number(prev.eligibleEarnings || 0) > 0) {
@@ -2619,7 +2665,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
             : '');
         if (!fallbackUid || buildMonthlyEntryId(targetMonthKey, fallbackUid) !== entryId) continue;
 
-        ops.push((b) =>
+        monthlyOps.push((b) =>
           b.set(
             doc(db, 'monthlyMemberEarnings', entryId),
             buildNormalizedMonthlyEarningPayload(
@@ -2643,7 +2689,15 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       }
     }
 
-    ops.push((b) =>
+    if (monthlyOps.length > 0) {
+      onStepPath?.(`monthlyMemberEarnings/${targetMonthKey}`);
+      await commitBatchOpsInChunks(monthlyOps);
+    }
+
+    const periodAndWinnerOps: BatchOp[] = [];
+    const noteOps: BatchOp[] = [];
+
+    periodAndWinnerOps.push((b) =>
       b.set(
         periodRef,
         buildNormalizedPeriodPayload(
@@ -2686,7 +2740,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       const prevNote = noteById.get(winnerId);
       const sameWinner = prevWin && prevWin.userId === row.userId;
 
-      ops.push((b) =>
+      periodAndWinnerOps.push((b) =>
         b.set(
           doc(db, 'leaderboardWinners', winnerId),
           buildNormalizedWinnerPayload(
@@ -2711,7 +2765,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         )
       );
 
-      ops.push((b) =>
+      noteOps.push((b) =>
         b.set(
           doc(db, 'leaderboardAdminNotes', winnerId),
           buildNormalizedAdminNotePayload(
@@ -2733,15 +2787,20 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     for (let r = computed.top10.length + 1; r <= 10; r++) {
       const staleId = buildWinnerDocId(targetMonthKey, r);
       if (winById.has(staleId)) {
-        ops.push((b) => b.delete(doc(db, 'leaderboardWinners', staleId)));
+        periodAndWinnerOps.push((b) => b.delete(doc(db, 'leaderboardWinners', staleId)));
       }
       if (noteById.has(staleId)) {
-        ops.push((b) => b.delete(doc(db, 'leaderboardAdminNotes', staleId)));
+        noteOps.push((b) => b.delete(doc(db, 'leaderboardAdminNotes', staleId)));
       }
     }
 
     onStepPath?.(`leaderboardPeriods/${targetMonthKey}`);
-    await commitBatchOpsInChunks(ops);
+    await commitBatchOpsInChunks(periodAndWinnerOps);
+
+    if (noteOps.length > 0) {
+      onStepPath?.(`leaderboardAdminNotes/${targetMonthKey}`);
+      await commitBatchOpsInChunks(noteOps);
+    }
 
     onStepPath?.(`wallets/${targetMonthKey}`);
     const creditRes = await creditFinalizedWinnersListClient(
@@ -2753,7 +2812,8 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         memberId: row.memberId,
       })),
       rewards,
-      nowIso
+      nowIso,
+      onStepPath
     );
 
     return {
@@ -2837,10 +2897,11 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
 
       for (const mKey of endedMonths) {
         activeStepPath = `leaderboardPeriods/${mKey}`;
-        const [pSnap, wSnap] = await Promise.all([
-          getDoc(doc(db, 'leaderboardPeriods', mKey)),
-          getDocs(query(collection(db, 'leaderboardWinners'), where('monthKey', '==', mKey))),
-        ]);
+        const pSnap = await getDoc(doc(db, 'leaderboardPeriods', mKey));
+        activeStepPath = `leaderboardWinners/${mKey}`;
+        const wSnap = await getDocs(
+          query(collection(db, 'leaderboardWinners'), where('monthKey', '==', mKey))
+        );
 
         if (!pSnap.exists() || pSnap.data()?.status !== 'finalized') {
           monthsNeedingFullFinalize.push(mKey);
@@ -2898,10 +2959,9 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
 
       if (monthsNeedingFullFinalize.length > 0) {
         activeStepPath = 'transactions';
-        const [txSnap, userSnap] = await Promise.all([
-          getDocs(collection(db, 'transactions')),
-          getDocs(collection(db, 'users')),
-        ]);
+        const txSnap = await getDocs(collection(db, 'transactions'));
+        activeStepPath = 'users';
+        const userSnap = await getDocs(collection(db, 'users'));
         const allTxs = txSnap.docs.map((d) => d.data() as WalletTransaction);
         const allUsers = userSnap.docs.map((d) => d.data() as UserProfile);
 
@@ -2923,7 +2983,10 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
             item.monthKey,
             item.pendingWinners,
             item.rewards,
-            nowIso
+            nowIso,
+            (p) => {
+              activeStepPath = p;
+            }
           );
           totalCreditedCount += creditRes.creditedCount;
           totalCreditedBdt += creditRes.totalCreditedBdt;
@@ -3306,6 +3369,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     const recordId = buildSpinRecordId(dhaka.sessionDate, uid);
     const txId = buildSpinTxId(dhaka.sessionDate, uid);
     const logId = randomDocId('spinlog');
+    let activeStepPath = `spinRecords/${recordId}`;
 
     try {
       const outcome = await runTransaction(db, async (tx) => {
@@ -3315,6 +3379,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         const userRef = doc(db, 'users', uid);
         const walletRef = doc(db, 'wallets', uid);
 
+        activeStepPath = `spinConfig/global`;
         const [configSnap, sessionSnap, recordSnap, userSnap, walletSnap] = await Promise.all([
           tx.get(configRef),
           tx.get(sessionRef),
@@ -3395,6 +3460,8 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           throw new Error(SPIN_MESSAGES_BN.slotsFull);
         }
 
+        activeStepPath = `spinRecords/${recordId}`;
+
         const uData = userSnap.data();
         const memberId = sanitizeMemberCode(uData.memberId);
         const memberName = String(uData.fullName || 'Member').slice(0, 300) || 'Member';
@@ -3468,6 +3535,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         });
 
         if (isWinner) {
+          activeStepPath = `spinRecords/${recordId} (wallet ${uid}, +${intPrize} BDT)`;
           tx.set(doc(db, 'transactions', txId), {
             transactionId: txId,
             userId: uid,
@@ -3530,7 +3598,14 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         messageBn: outcome.messageBn,
       } as unknown as T;
     } catch (err) {
-      wrapPermError(err, OperationType.WRITE, `spinRecords/${recordId}`);
+      if (err instanceof Error && err.message.includes('Missing or insufficient permissions')) {
+        if (dhaka.hour === 22 && dhaka.minute <= 1) {
+          throw new Error(
+            'রাত ১০:০০ টা সবে শুরু হয়েছে বা আপনার ফোনের ঘড়ি কয়েক সেকেন্ড এগিয়ে আছে। কয়েক সেকেন্ড পর আবার চেষ্টা করুন।'
+          );
+        }
+      }
+      wrapPermError(err, OperationType.WRITE, activeStepPath);
     }
   }
 

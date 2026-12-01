@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { collection, doc, onSnapshot } from 'firebase/firestore';
+import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import {
   AlertTriangle,
   BarChart3,
@@ -113,7 +113,7 @@ export function AdminSpinSection({
         (err) => handleFirestoreError(err, OperationType.GET, 'spinConfig/global')
       ),
       onSnapshot(
-        collection(db, 'spinSessions'),
+        query(collection(db, 'spinSessions'), where('sessionDate', '>=', '2000-01-01')),
         (snap) => {
           const list = snap.docs.map((d) => d.data() as SpinSession);
           list.sort((a, b) => b.sessionDate.localeCompare(a.sessionDate));

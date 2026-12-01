@@ -171,6 +171,64 @@ service cloud.firestore {
           : ((wData.rank is number && wData.rank >= 6 && wData.rank <= 10) ? 50 : 0));
     }
 
+    function isValidBest10WinnerForClaim(winData, userId) {
+      return winData.userId == userId &&
+        winData.monthKey >= '2026-11' &&
+        winData.rewardStatus in ['pending', 'approved'];
+    }
+
+    function isValidBest10ClaimUserUpdateWithWin(userId, prevEarnings, nextEarnings, winData) {
+      return isValidBest10WinnerForClaim(winData, userId) &&
+        nextEarnings == prevEarnings + best10RewardAmountForWinner(winData) &&
+        getAfter(/databases/$(database)/documents/leaderboardWinners/$(winData.winnerId)).data.rewardStatus == 'awarded';
+    }
+
+    function isValidMemberWalletDrivenUserUpdate(userId, role, prevEarnings, nextEarnings, walletAfterData) {
+      return walletAfterData.updatedAt == request.time &&
+        ('lastCreditedSubmissionId' in walletAfterData) && (
+          (
+            isValidSpinRecordId(walletAfterData.lastCreditedSubmissionId) &&
+            isValidSpinUserUpdateFromRecord(
+              userId,
+              prevEarnings,
+              nextEarnings,
+              getAfter(/databases/$(database)/documents/spinRecords/$(walletAfterData.lastCreditedSubmissionId)).data
+            )
+          ) || (
+            role == 'member' &&
+            isValidWinnerDocId(walletAfterData.lastCreditedSubmissionId) &&
+            exists(/databases/$(database)/documents/leaderboardWinners/$(walletAfterData.lastCreditedSubmissionId)) &&
+            isValidBest10ClaimUserUpdateWithWin(
+              userId,
+              prevEarnings,
+              nextEarnings,
+              get(/databases/$(database)/documents/leaderboardWinners/$(walletAfterData.lastCreditedSubmissionId)).data
+            )
+          )
+        );
+    }
+
+    function isValidBest10WalletClaim(winData, userId, expectedAvailDelta, expectedEarnDelta) {
+      return isValidBest10WinnerForClaim(winData, userId) &&
+        expectedAvailDelta == best10RewardAmountForWinner(winData) &&
+        expectedEarnDelta == best10RewardAmountForWinner(winData) &&
+        !exists(/databases/$(database)/documents/transactions/$('tx_lb_' + winData.monthKey + '_' + userId)) &&
+        existsAfter(/databases/$(database)/documents/transactions/$('tx_lb_' + winData.monthKey + '_' + userId)) &&
+        getAfter(/databases/$(database)/documents/leaderboardWinners/$(winData.winnerId)).data.rewardStatus == 'awarded';
+    }
+
+    function isValidBest10TxAgainstWinner(txData, uid, winData) {
+      return winData.userId == uid &&
+        winData.monthKey == txData.taskCode &&
+        winData.rewardStatus in ['pending', 'approved'] &&
+        txData.amount == best10RewardAmountForWinner(winData) &&
+        exists(/databases/$(database)/documents/leaderboardPeriods/$(txData.taskCode)) &&
+        get(/databases/$(database)/documents/leaderboardPeriods/$(txData.taskCode)).data.status == 'finalized' &&
+        getAfter(/databases/$(database)/documents/leaderboardWinners/$(txData.referenceId)).data.rewardStatus == 'awarded' &&
+        existsAfter(/databases/$(database)/documents/wallets/$(uid)) &&
+        getAfter(/databases/$(database)/documents/wallets/$(uid)).data.lastCreditedSubmissionId == txData.referenceId;
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -900,6 +958,11 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           // Action 1: Main Admin manages member/assistant status, role, rejection reason, or summary counters
           (
+            !(
+              request.auth.uid == userId &&
+              existing().role != 'admin' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['totalEarnings', 'updatedAt'])
+            ) &&
             isAdmin() &&
             (
               incoming().role == existing().role ||
@@ -972,33 +1035,17 @@ service cloud.firestore {
             incoming().pendingSubmissionsCount == existing().pendingSubmissionsCount + 1 &&
             incoming().diff(existing()).affectedKeys().hasOnly(['pendingSubmissionsCount', 'updatedAt'])
           ) ||
-          // Action 6: Approved member atomically claims finalized month-end Best 10 reward once
+          // Action 6 & 7: Approved user updates totalEarnings atomically from Spin cash win OR Best 10 month-end self-claim
           (
             request.auth.uid == userId &&
-            existing().role == 'member' &&
             existing().status == 'approved' &&
             incoming().role == existing().role &&
             incoming().status == existing().status &&
             incoming().diff(existing()).affectedKeys().hasOnly(['totalEarnings', 'updatedAt']) &&
             existsAfter(/databases/$(database)/documents/wallets/$(userId)) &&
-            ('lastCreditedSubmissionId' in getAfter(/databases/$(database)/documents/wallets/$(userId)).data) &&
-            isValidWinnerDocId(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId) &&
-            exists(/databases/$(database)/documents/leaderboardWinners/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)) &&
-            get(/databases/$(database)/documents/leaderboardWinners/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data.userId == userId &&
-            get(/databases/$(database)/documents/leaderboardWinners/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data.monthKey >= '2026-11' &&
-            get(/databases/$(database)/documents/leaderboardWinners/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data.rewardStatus in ['pending', 'approved'] &&
-            incoming().totalEarnings == existing().totalEarnings + best10RewardAmountForWinner(get(/databases/$(database)/documents/leaderboardWinners/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data) &&
-            getAfter(/databases/$(database)/documents/leaderboardWinners/$(getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastCreditedSubmissionId)).data.rewardStatus == 'awarded'
-          ) ||
-          // Action 7: Approved user increments totalEarnings atomically during Daily Spin & Win cash prize
-          (
-            request.auth.uid == userId &&
-            existing().status == 'approved' &&
-            incoming().role == existing().role &&
-            incoming().status == existing().status &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['totalEarnings', 'updatedAt']) &&
-            isValidSpinUserUpdateFromWallet(
+            isValidMemberWalletDrivenUserUpdate(
               userId,
+              existing().role,
               existing().totalEarnings,
               incoming().totalEarnings,
               getAfter(/databases/$(database)/documents/wallets/$(userId)).data
@@ -1239,12 +1286,19 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time && (
           (
-            (!('lastCreditedSubmissionId' in incoming()) || !isValidSpinRecordId(incoming().lastCreditedSubmissionId)) &&
+            (
+              !('lastCreditedSubmissionId' in incoming()) ||
+              (
+                !isValidSpinRecordId(incoming().lastCreditedSubmissionId) &&
+                (request.auth.uid != userId || !isValidWinnerDocId(incoming().lastCreditedSubmissionId) || isBootstrappedAdmin())
+              )
+            ) &&
             isAdmin()
           ) ||
           (
             ('lastCreditedSubmissionId' in incoming()) &&
             !isValidSpinRecordId(incoming().lastCreditedSubmissionId) &&
+            !isValidWinnerDocId(incoming().lastCreditedSubmissionId) &&
             incoming().totalWithdrawals == 0 &&
             isAssistantAdmin() &&
             isAtomicAssistantOfficialApproval(incoming().lastCreditedSubmissionId, userId) &&
@@ -1269,14 +1323,12 @@ service cloud.firestore {
             (!('reservedWithdrawals' in incoming()) || incoming().reservedWithdrawals == 0) &&
             (!('lastWithdrawalId' in incoming()) || incoming().lastWithdrawalId == '') &&
             exists(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)) &&
-            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.userId == userId &&
-            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey >= '2026-11' &&
-            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.rewardStatus in ['pending', 'approved'] &&
-            incoming().availableBalance == best10RewardAmountForWinner(get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data) &&
-            incoming().totalEarnings == incoming().availableBalance &&
-            !exists(/databases/$(database)/documents/transactions/$('tx_lb_' + get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey + '_' + userId)) &&
-            existsAfter(/databases/$(database)/documents/transactions/$('tx_lb_' + get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey + '_' + userId)) &&
-            getAfter(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.rewardStatus == 'awarded'
+            isValidBest10WalletClaim(
+              get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data,
+              userId,
+              incoming().availableBalance,
+              incoming().totalEarnings
+            )
           ) ||
           (
             request.auth.uid == userId &&
@@ -1300,9 +1352,15 @@ service cloud.firestore {
         incoming().memberId == existing().memberId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          // Action 1: Main Admin settlement (official reward, custom task payment, withdrawal paid/refund)
+          // Action 1: Main Admin settlement (official reward, custom task payment, Best 10 credit, withdrawal paid/refund)
           (
-            (!('lastCreditedSubmissionId' in incoming()) || !isValidSpinRecordId(incoming().lastCreditedSubmissionId)) &&
+            (
+              !('lastCreditedSubmissionId' in incoming()) ||
+              (
+                !isValidSpinRecordId(incoming().lastCreditedSubmissionId) &&
+                (request.auth.uid != userId || !isValidWinnerDocId(incoming().lastCreditedSubmissionId) || isBootstrappedAdmin())
+              )
+            ) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'availableBalance', 'totalEarnings', 'totalWithdrawals',
               'totalWithdrawalFees', 'reservedWithdrawals', 'lastWithdrawalId',
@@ -1314,6 +1372,7 @@ service cloud.firestore {
           (
             ('lastCreditedSubmissionId' in incoming()) &&
             !isValidSpinRecordId(incoming().lastCreditedSubmissionId) &&
+            !isValidWinnerDocId(incoming().lastCreditedSubmissionId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'availableBalance', 'totalEarnings', 'lastCreditedSubmissionId', 'updatedAt'
             ]) &&
@@ -1348,14 +1407,12 @@ service cloud.firestore {
               'availableBalance', 'totalEarnings', 'lastCreditedSubmissionId', 'updatedAt'
             ]) &&
             exists(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)) &&
-            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.userId == userId &&
-            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey >= '2026-11' &&
-            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.rewardStatus in ['pending', 'approved'] &&
-            incoming().availableBalance == existing().availableBalance + best10RewardAmountForWinner(get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data) &&
-            incoming().totalEarnings == existing().totalEarnings + best10RewardAmountForWinner(get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data) &&
-            !exists(/databases/$(database)/documents/transactions/$('tx_lb_' + get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey + '_' + userId)) &&
-            existsAfter(/databases/$(database)/documents/transactions/$('tx_lb_' + get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.monthKey + '_' + userId)) &&
-            getAfter(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data.rewardStatus == 'awarded'
+            isValidBest10WalletClaim(
+              get(/databases/$(database)/documents/leaderboardWinners/$(incoming().lastCreditedSubmissionId)).data,
+              userId,
+              incoming().availableBalance - existing().availableBalance,
+              incoming().totalEarnings - existing().totalEarnings
+            )
           ) ||
           // Action 5: Atomic member Daily Spin & Win instant wallet credit verified via getAfter
           (
@@ -1423,16 +1480,12 @@ service cloud.firestore {
             transactionId == 'tx_lb_' + incoming().taskCode + '_' + request.auth.uid &&
             isValidWinnerDocId(incoming().referenceId) &&
             incoming().submissionId == incoming().referenceId &&
-            exists(/databases/$(database)/documents/leaderboardPeriods/$(incoming().taskCode)) &&
-            get(/databases/$(database)/documents/leaderboardPeriods/$(incoming().taskCode)).data.status == 'finalized' &&
             exists(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)) &&
-            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)).data.userId == request.auth.uid &&
-            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)).data.monthKey == incoming().taskCode &&
-            get(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)).data.rewardStatus in ['pending', 'approved'] &&
-            incoming().amount == best10RewardAmountForWinner(get(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)).data) &&
-            getAfter(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)).data.rewardStatus == 'awarded' &&
-            existsAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
-            getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.lastCreditedSubmissionId == incoming().referenceId
+            isValidBest10TxAgainstWinner(
+              incoming(),
+              request.auth.uid,
+              get(/databases/$(database)/documents/leaderboardWinners/$(incoming().referenceId)).data
+            )
           ) ||
           (
             incoming().userId == request.auth.uid &&
@@ -1550,7 +1603,7 @@ service cloud.firestore {
 
     match /monthlyMemberEarnings/{entryId} {
       allow get: if isSignedIn() && isValidId(entryId);
-      allow list: if isSignedIn() && ('monthKey' in resource.data);
+      allow list: if isBootstrappedAdmin() || isAdmin() || (isSignedIn() && ('monthKey' in resource.data));
       allow create: if isSignedIn() && isValidId(entryId) && isValidMonthlyMemberEarning(incoming()) &&
         incoming().entryId == entryId &&
         incoming().createdAt == request.time &&
@@ -1606,7 +1659,7 @@ service cloud.firestore {
 
     match /leaderboardPeriods/{monthKey} {
       allow get: if isSignedIn() && isValidId(monthKey);
-      allow list: if isSignedIn() && ('monthKey' in resource.data);
+      allow list: if isBootstrappedAdmin() || isAdmin() || (isSignedIn() && ('monthKey' in resource.data));
       allow create: if isVerifiedAdminAuth() && isValidId(monthKey) && isValidLeaderboardPeriod(incoming()) &&
         incoming().monthKey == monthKey &&
         incoming().createdAt == request.time &&
@@ -1623,7 +1676,7 @@ service cloud.firestore {
 
     match /leaderboardWinners/{winnerId} {
       allow get: if isSignedIn() && isValidId(winnerId);
-      allow list: if isSignedIn() && ('monthKey' in resource.data);
+      allow list: if isBootstrappedAdmin() || isAdmin() || (isSignedIn() && ('monthKey' in resource.data));
       allow create: if isVerifiedAdminAuth() && isValidId(winnerId) && isValidLeaderboardWinner(incoming()) &&
         incoming().winnerId == winnerId &&
         incoming().createdAt == request.time &&
@@ -1695,7 +1748,7 @@ service cloud.firestore {
 
     match /spinSessions/{sessionDate} {
       allow get: if isSignedIn() && isValidSpinSessionDate(sessionDate);
-      allow list: if isSignedIn() && ('sessionDate' in resource.data);
+      allow list: if isBootstrappedAdmin() || isAdmin() || (isSignedIn() && ('sessionDate' in resource.data));
       allow create: if isSignedIn() && isValidSpinSessionDate(sessionDate) && isValidSpinSession(incoming()) &&
         incoming().sessionDate == sessionDate &&
         incoming().createdAt == request.time &&

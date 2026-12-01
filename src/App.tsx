@@ -152,7 +152,7 @@ function AdminOnlyWorkspace({
 
     const unsetCacheKey = endedMonths.find((mKey) => {
       try {
-        return window.localStorage.getItem(`mts_best10_settled_v2_${mKey}`) !== '1';
+        return window.localStorage.getItem(`mts_best10_settled_v3_${mKey}`) !== '1';
       } catch {
         return true;
       }
@@ -190,7 +190,7 @@ function AdminOnlyWorkspace({
 
         for (const mKey of alreadyFullySettledMonths) {
           try {
-            window.localStorage.setItem(`mts_best10_settled_v2_${mKey}`, '1');
+            window.localStorage.setItem(`mts_best10_settled_v3_${mKey}`, '1');
           } catch {
             // Ignore storage quota issues
           }
@@ -200,7 +200,7 @@ function AdminOnlyWorkspace({
           await apiRequest('/api/admin/leaderboard/auto-settle', { method: 'POST' });
           for (const mKey of endedMonths) {
             try {
-              window.localStorage.setItem(`mts_best10_settled_v2_${mKey}`, '1');
+              window.localStorage.setItem(`mts_best10_settled_v3_${mKey}`, '1');
             } catch {
               // Ignore storage quota issues
             }
@@ -553,7 +553,7 @@ function MemberOnlyWorkspace({
     const prevMonthKey = getPreviousDhakaMonthKey();
     if (prevMonthKey < BEST10_AUTO_SETTLE_START_MONTH) return;
 
-    const storageKey = `mts_best10_claimed_${prevMonthKey}_${profile.uid}`;
+    const storageKey = `mts_best10_claimed_v2_${prevMonthKey}_${profile.uid}`;
     try {
       if (window.localStorage.getItem(storageKey) === '1') return;
     } catch {
@@ -573,7 +573,10 @@ function MemberOnlyWorkspace({
           .map((d) => d.data() as { userId?: string; rewardStatus?: string })
           .find((w) => w.userId === profile.uid);
 
-        if (!myWinner || myWinner.rewardStatus === 'awarded' || myWinner.rewardStatus === 'cancelled') {
+        if (!myWinner) {
+          return;
+        }
+        if (myWinner.rewardStatus === 'awarded' || myWinner.rewardStatus === 'cancelled') {
           try {
             window.localStorage.setItem(storageKey, '1');
           } catch {

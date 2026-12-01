@@ -103,7 +103,7 @@ export function AdminBest10Section({
   // Subscribe to all leaderboardPeriods
   useEffect(() => {
     const unsub = onSnapshot(
-      collection(db, 'leaderboardPeriods'),
+      query(collection(db, 'leaderboardPeriods'), where('monthKey', '>=', '2000-01')),
       (snap) => {
         const list = snap.docs.map((d) => d.data() as LeaderboardPeriod);
         list.sort((a, b) => b.monthKey.localeCompare(a.monthKey));
