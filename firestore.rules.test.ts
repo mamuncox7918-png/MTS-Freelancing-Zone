@@ -621,6 +621,14 @@ export async function runFirestoreRulesAudit(emulatorHost = '127.0.0.1', emulato
         updatedAt: serverTimestamp(),
       })
     );
+
+    // Dirty Dozen #15: Non-existent spinRecords / transactions / notifications reads must cleanly resolve for owner/admin and fail cross-user
+    await assertSucceeds(getDoc(doc(member1Db, 'spinRecords', 'spin_2026-12-01_member_1')));
+    await assertFails(getDoc(doc(member1Db, 'spinRecords', 'spin_2026-12-01_member_2')));
+    await assertSucceeds(getDoc(doc(member1Db, 'transactions', 'tx_lb_2026-11_member_1')));
+    await assertFails(getDoc(doc(member1Db, 'transactions', 'tx_lb_2026-11_member_2')));
+    await assertSucceeds(getDoc(doc(realAdminDb, 'transactions', 'tx_lb_2026-11_member_1')));
+    await assertSucceeds(getDoc(doc(realAdminDb, 'notifications', 'notif_lb_2026-11_member_1')));
   } finally {
     await testEnv.cleanup();
   }

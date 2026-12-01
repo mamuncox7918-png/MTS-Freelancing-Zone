@@ -34,7 +34,7 @@ function toReadableError(err: unknown): Error {
         if (parsed.error) {
           if (parsed.error.includes('Missing or insufficient permissions')) {
             const p = parsed.path || '';
-            if (p.startsWith('spinRecords') || p.startsWith('spinSessions')) {
+            if (p.startsWith('spinRecords') || p.startsWith('spinSessions') || p.startsWith('spinAuditLogs')) {
               return new Error(
                 'স্পিন সম্পন্ন করা যায়নি। অনুগ্রহ করে পেজ রিফ্রেশ করে রাত ১০:০০ টার পর আবার চেষ্টা করুন।'
               );

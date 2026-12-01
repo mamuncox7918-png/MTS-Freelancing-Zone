@@ -1010,10 +1010,12 @@ service cloud.firestore {
 
     match /mediaAssets/{assetId} {
       allow get: if isSignedIn() && isValidId(assetId) && (
-        resource.data.purpose == 'avatar' ||
-        resource.data.ownerId == request.auth.uid ||
         isAdmin() ||
-        isAssistantAdmin()
+        isAssistantAdmin() ||
+        (resource != null && (
+          resource.data.purpose == 'avatar' ||
+          resource.data.ownerId == request.auth.uid
+        ))
       );
       allow list: if false;
       allow create: if isSignedIn() && isValidId(assetId) && isValidMediaAsset(incoming()) &&
@@ -1044,9 +1046,9 @@ service cloud.firestore {
 
     match /tasks/{taskId} {
       allow get: if isSignedIn() && isValidId(taskId) && (
-        (resource.data.isActive == true && isApprovedMember()) ||
         isAdmin() ||
-        isAssistantAdmin()
+        isAssistantAdmin() ||
+        (resource != null && resource.data.isActive == true && isApprovedMember())
       );
       allow list: if isBootstrappedAdmin() || isAssistantAdmin() || (isSignedIn() && resource.data.isActive == true);
       allow create: if isVerifiedAdminAuth() && isValidId(taskId) && isValidTaskItem(incoming()) &&
@@ -1070,9 +1072,9 @@ service cloud.firestore {
 
     match /submissions/{submissionId} {
       allow get: if isSignedIn() && isValidId(submissionId) && (
-        resource.data.userId == request.auth.uid ||
         isAdmin() ||
-        isAssistantAdmin()
+        isAssistantAdmin() ||
+        (resource != null && resource.data.userId == request.auth.uid)
       );
       allow list: if isBootstrappedAdmin() || isAssistantAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(submissionId) && isValidTaskSubmission(incoming()) &&
@@ -1120,9 +1122,9 @@ service cloud.firestore {
 
     match /customTasks/{customTaskId} {
       allow get: if isSignedIn() && isValidId(customTaskId) && (
-        resource.data.userId == request.auth.uid ||
         isAdmin() ||
-        isAssistantAdmin()
+        isAssistantAdmin() ||
+        (resource != null && resource.data.userId == request.auth.uid)
       );
       allow list: if isBootstrappedAdmin() || isAssistantAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(customTaskId) && isValidCustomTaskSubmission(incoming()) &&
@@ -1198,8 +1200,9 @@ service cloud.firestore {
 
     match /notifications/{notificationId} {
       allow get: if isSignedIn() && isValidId(notificationId) && (
-        resource.data.userId == request.auth.uid ||
-        isAdmin()
+        isAdmin() ||
+        (resource == null && notificationId.matches('^notif_.*_' + request.auth.uid + '$')) ||
+        (resource != null && resource.data.userId == request.auth.uid)
       );
       allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(notificationId) && isValidMemberNotification(incoming()) &&
@@ -1376,7 +1379,11 @@ service cloud.firestore {
     }
 
     match /transactions/{transactionId} {
-      allow get: if isSignedIn() && isValidId(transactionId) && (resource.data.userId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(transactionId) && (
+        isAdmin() ||
+        (resource == null && transactionId.matches('^tx_.*_' + request.auth.uid + '$')) ||
+        (resource != null && resource.data.userId == request.auth.uid)
+      );
       allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(transactionId) && isValidWalletTransaction(incoming()) &&
         incoming().transactionId == transactionId &&
@@ -1448,7 +1455,10 @@ service cloud.firestore {
     }
 
     match /withdrawals/{withdrawalId} {
-      allow get: if isSignedIn() && isValidId(withdrawalId) && (resource.data.userId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(withdrawalId) && (
+        isAdmin() ||
+        (resource != null && resource.data.userId == request.auth.uid)
+      );
       allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(withdrawalId) && isValidWithdrawalRequest(incoming()) &&
         incoming().withdrawalId == withdrawalId &&
@@ -1484,7 +1494,10 @@ service cloud.firestore {
     }
 
     match /passwordChangeRequests/{requestId} {
-      allow get: if isSignedIn() && isValidId(requestId) && (resource.data.userId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(requestId) && (
+        isAdmin() ||
+        (resource != null && resource.data.userId == request.auth.uid)
+      );
       allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(requestId) && isValidPasswordChangeRequest(incoming()) &&
         incoming().requestId == requestId &&
@@ -1642,7 +1655,7 @@ service cloud.firestore {
 
     match /leaderboardAdminNotes/{winnerId} {
       allow get: if isVerifiedAdminAuth() && isValidId(winnerId) && isAdmin();
-      allow list: if isBootstrappedAdmin();
+      allow list: if isBootstrappedAdmin() || (isVerifiedAdminAuth() && isAdmin() && ('monthKey' in resource.data));
       allow create: if isVerifiedAdminAuth() && isValidId(winnerId) && isValidLeaderboardAdminNote(incoming()) &&
         incoming().winnerId == winnerId &&
         incoming().createdAt == request.time &&
@@ -1743,8 +1756,8 @@ service cloud.firestore {
     match /spinRecords/{recordId} {
       allow get: if isSignedIn() && isValidId(recordId) && (
         isAdmin() ||
-        resource.data.userId == request.auth.uid ||
-        resource.data.isWinner == true
+        (resource == null && recordId.matches('^spin_[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])_' + request.auth.uid + '$')) ||
+        (resource != null && (resource.data.userId == request.auth.uid || resource.data.isWinner == true))
       );
       allow list: if isBootstrappedAdmin() || isAdmin() || (
         isSignedIn() &&

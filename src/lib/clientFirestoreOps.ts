@@ -2383,13 +2383,176 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     }
   }
 
+  async function creditFinalizedWinnersListClient(
+    targetMonthKey: string,
+    winnersToCredit: Array<{
+      winnerId: string;
+      rank: number;
+      userId: string;
+      memberId?: string;
+      rewardStatus?: string;
+      monetaryValue?: number;
+    }>,
+    rewards: LeaderboardRankRewardConfig[],
+    nowIso: string
+  ): Promise<{ creditedCount: number; totalCreditedBdt: number; stepPath: string }> {
+    const bounds = getDhakaMonthBounds(targetMonthKey);
+    let creditedCount = 0;
+    let totalCreditedBdt = 0;
+    let stepPath = `leaderboardWinners/${targetMonthKey}`;
+
+    for (const row of winnersToCredit) {
+      const winnerId = row.winnerId;
+      if (!winnerId || !VALID_ID_REGEX.test(winnerId)) continue;
+      if (row.rewardStatus === 'cancelled' || row.rewardStatus === 'awarded') continue;
+
+      const effReward = getEffectiveBest10RankReward(row.rank, rewards);
+      const storedAmt = Number(row.monetaryValue || 0);
+      const rewardAmount =
+        storedAmt > 0 ? Math.round(storedAmt) : Math.round(effReward.amount);
+      if (rewardAmount <= 0) continue;
+
+      const rewardTxId = buildLeaderboardRewardTxId(targetMonthKey, row.userId);
+      if (!VALID_ID_REGEX.test(rewardTxId) || rewardTxId.length > 128) continue;
+
+      stepPath = `wallets/${row.userId} (tx ${rewardTxId})`;
+
+      const didCredit = await runTransaction(db, async (tx) => {
+        const txRef = doc(db, 'transactions', rewardTxId);
+        const winRef = doc(db, 'leaderboardWinners', winnerId);
+        const walletRef = doc(db, 'wallets', row.userId);
+        const userRef = doc(db, 'users', row.userId);
+        const notifId = `notif_lb_${targetMonthKey}_${row.userId}`.slice(0, 128);
+        const notifRef = doc(db, 'notifications', notifId);
+
+        const [txDocSnap, winDocSnap, walletDocSnap, userDocSnap, notifDocSnap] = await Promise.all([
+          tx.get(txRef),
+          tx.get(winRef),
+          tx.get(walletRef),
+          tx.get(userRef),
+          tx.get(notifRef),
+        ]);
+
+        if (txDocSnap.exists()) {
+          if (winDocSnap.exists() && winDocSnap.data().rewardStatus !== 'awarded') {
+            tx.update(winRef, {
+              rewardStatus: 'awarded',
+              deliveredAt: String(winDocSnap.data().deliveredAt || nowIso),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          return false;
+        }
+
+        if (winDocSnap.exists()) {
+          const st = winDocSnap.data().rewardStatus;
+          if (st === 'cancelled' || st === 'awarded') return false;
+        }
+
+        const safeMemberId = sanitizeMemberCode(
+          userDocSnap.exists() ? userDocSnap.data().memberId : row.memberId
+        );
+
+        if (walletDocSnap.exists()) {
+          const wData = walletDocSnap.data();
+          tx.update(walletRef, {
+            availableBalance: Number(wData.availableBalance || 0) + rewardAmount,
+            totalEarnings: Number(wData.totalEarnings || 0) + rewardAmount,
+            lastCreditedSubmissionId: winnerId,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.set(walletRef, {
+            userId: row.userId,
+            memberId: safeMemberId,
+            availableBalance: rewardAmount,
+            totalEarnings: rewardAmount,
+            totalWithdrawals: 0,
+            totalWithdrawalFees: 0,
+            reservedWithdrawals: 0,
+            lastWithdrawalId: '',
+            lastCreditedSubmissionId: winnerId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        if (userDocSnap.exists()) {
+          const uData = userDocSnap.data();
+          tx.update(userRef, {
+            totalEarnings: Number(uData.totalEarnings || 0) + rewardAmount,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        tx.set(txRef, {
+          transactionId: rewardTxId,
+          userId: row.userId,
+          memberId: safeMemberId,
+          type: 'leaderboard_reward',
+          amount: rewardAmount,
+          feeAmount: 0,
+          netAmount: rewardAmount,
+          direction: 'credit',
+          description: `${bounds.monthLabel} Best 10 Rank #${row.rank} Reward Credited (৳${rewardAmount})`.slice(
+            0,
+            240
+          ),
+          referenceId: winnerId,
+          taskCode: targetMonthKey,
+          taskName: `${bounds.monthLabel} Best 10 #${row.rank}`,
+          submissionId: winnerId,
+          approvedAt: nowIso,
+          createdAt: serverTimestamp(),
+        });
+
+        if (winDocSnap.exists()) {
+          tx.update(winRef, {
+            rewardStatus: 'awarded',
+            deliveredAt: nowIso,
+            monetaryValue: rewardAmount,
+            prizeTitle: effReward.title,
+            prizeDescription: effReward.description,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        if (!notifDocSnap.exists() && VALID_ID_REGEX.test(notifId)) {
+          tx.set(notifRef, {
+            notificationId: notifId,
+            userId: row.userId,
+            type: 'leaderboard_reward',
+            title: `Best 10 Rank #${row.rank} Reward Credited!`,
+            message: `Congratulations! You finished Rank #${row.rank} in ${bounds.monthLabel} Best 10 and ৳${rewardAmount} has been automatically added to your wallet.`,
+            referenceId: winnerId,
+            isRead: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        return true;
+      });
+
+      if (didCredit) {
+        creditedCount += 1;
+        totalCreditedBdt += rewardAmount;
+      }
+    }
+
+    return { creditedCount, totalCreditedBdt, stepPath };
+  }
+
   async function finalizeAndCreditMonthClient(
     targetMonthKey: string,
     adminUid: string,
     txDocsList: WalletTransaction[],
-    userDocsList: UserProfile[]
+    userDocsList: UserProfile[],
+    onStepPath?: (path: string) => void
   ): Promise<{ winnerCount: number; creditedCount: number; totalCreditedBdt: number }> {
     const periodRef = doc(db, 'leaderboardPeriods', targetMonthKey);
+    onStepPath?.(`leaderboardPeriods/${targetMonthKey}`);
+
     const [periodSnap, existingEntriesSnap, winSnap, noteSnap] = await Promise.all([
       getDoc(periodRef),
       getDocs(query(collection(db, 'monthlyMemberEarnings'), where('monthKey', '==', targetMonthKey))),
@@ -2402,7 +2565,6 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       txDocsList,
       userDocsList
     );
-    const bounds = getDhakaMonthBounds(targetMonthKey);
 
     const existingPeriodData = periodSnap.exists()
       ? (periodSnap.data() as Record<string, unknown>)
@@ -2490,8 +2652,18 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
             status: 'finalized',
             rewardsPublished: existingPeriodData ? Boolean(existingPeriodData.rewardsPublished ?? true) : true,
             rewards,
-            finalizedAt: nowIso,
-            finalizedBy: adminUid,
+            finalizedAt:
+              existingPeriodData?.status === 'finalized' &&
+              typeof existingPeriodData.finalizedAt === 'string' &&
+              existingPeriodData.finalizedAt
+                ? existingPeriodData.finalizedAt
+                : nowIso,
+            finalizedBy:
+              existingPeriodData?.status === 'finalized' &&
+              typeof existingPeriodData.finalizedBy === 'string' &&
+              existingPeriodData.finalizedBy
+                ? existingPeriodData.finalizedBy
+                : adminUid,
             winnerCount: computed.top10.length,
             lastSyncedAt: nowIso,
           },
@@ -2568,148 +2740,26 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       }
     }
 
+    onStepPath?.(`leaderboardPeriods/${targetMonthKey}`);
     await commitBatchOpsInChunks(ops);
 
-    // Atomically credit each Top 10 winner's wallet once (duplicate-proof via deterministic tx_lb_{monthKey}_{userId})
-    let creditedCount = 0;
-    let totalCreditedBdt = 0;
-
-    for (const row of computed.top10) {
-      const winnerId = buildWinnerDocId(targetMonthKey, row.rank);
-      const effReward = getEffectiveBest10RankReward(row.rank, rewards);
-      if (effReward.amount <= 0) continue;
-
-      const rewardTxId = buildLeaderboardRewardTxId(targetMonthKey, row.userId);
-      if (!VALID_ID_REGEX.test(rewardTxId) || rewardTxId.length > 128) continue;
-
-      const didCredit = await runTransaction(db, async (tx) => {
-        const txRef = doc(db, 'transactions', rewardTxId);
-        const winRef = doc(db, 'leaderboardWinners', winnerId);
-        const walletRef = doc(db, 'wallets', row.userId);
-        const userRef = doc(db, 'users', row.userId);
-        const notifId = `notif_lb_${targetMonthKey}_${row.userId}`.slice(0, 128);
-        const notifRef = doc(db, 'notifications', notifId);
-
-        const [txDocSnap, winDocSnap, walletDocSnap, userDocSnap, notifDocSnap] = await Promise.all([
-          tx.get(txRef),
-          tx.get(winRef),
-          tx.get(walletRef),
-          tx.get(userRef),
-          tx.get(notifRef),
-        ]);
-
-        if (txDocSnap.exists()) {
-          // Ensure winner status reflects awarded if already credited
-          if (winDocSnap.exists() && winDocSnap.data().rewardStatus !== 'awarded') {
-            tx.update(winRef, {
-              rewardStatus: 'awarded',
-              deliveredAt: String(winDocSnap.data().deliveredAt || nowIso),
-              updatedAt: serverTimestamp(),
-            });
-          }
-          return false;
-        }
-
-        if (winDocSnap.exists()) {
-          const st = winDocSnap.data().rewardStatus;
-          if (st === 'cancelled' || st === 'awarded') return false;
-        }
-
-        const safeMemberId = sanitizeMemberCode(
-          userDocSnap.exists() ? userDocSnap.data().memberId : row.memberId
-        );
-
-        if (walletDocSnap.exists()) {
-          const wData = walletDocSnap.data();
-          tx.update(walletRef, {
-            availableBalance: Number(wData.availableBalance || 0) + effReward.amount,
-            totalEarnings: Number(wData.totalEarnings || 0) + effReward.amount,
-            lastCreditedSubmissionId: winnerId,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          tx.set(walletRef, {
-            userId: row.userId,
-            memberId: safeMemberId,
-            availableBalance: effReward.amount,
-            totalEarnings: effReward.amount,
-            totalWithdrawals: 0,
-            totalWithdrawalFees: 0,
-            reservedWithdrawals: 0,
-            lastWithdrawalId: '',
-            lastCreditedSubmissionId: winnerId,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        if (userDocSnap.exists()) {
-          const uData = userDocSnap.data();
-          tx.update(userRef, {
-            totalEarnings: Number(uData.totalEarnings || 0) + effReward.amount,
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        tx.set(txRef, {
-          transactionId: rewardTxId,
-          userId: row.userId,
-          memberId: safeMemberId,
-          type: 'leaderboard_reward',
-          amount: effReward.amount,
-          feeAmount: 0,
-          netAmount: effReward.amount,
-          direction: 'credit',
-          description: `${bounds.monthLabel} Best 10 Rank #${row.rank} Reward Credited (৳${effReward.amount})`.slice(
-            0,
-            240
-          ),
-          referenceId: winnerId,
-          taskCode: targetMonthKey,
-          taskName: `${bounds.monthLabel} Best 10 #${row.rank}`,
-          submissionId: winnerId,
-          approvedAt: nowIso,
-          createdAt: serverTimestamp(),
-        });
-
-        if (winDocSnap.exists()) {
-          tx.update(winRef, {
-            rewardStatus: 'awarded',
-            deliveredAt: nowIso,
-            monetaryValue: effReward.amount,
-            prizeTitle: effReward.title,
-            prizeDescription: effReward.description,
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        if (!notifDocSnap.exists() && VALID_ID_REGEX.test(notifId)) {
-          tx.set(notifRef, {
-            notificationId: notifId,
-            userId: row.userId,
-            type: 'leaderboard_reward',
-            title: `Best 10 Rank #${row.rank} Reward Credited!`,
-            message: `Congratulations! You finished Rank #${row.rank} in ${bounds.monthLabel} Best 10 and ৳${effReward.amount} has been automatically added to your wallet.`,
-            referenceId: winnerId,
-            isRead: false,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        return true;
-      });
-
-      if (didCredit) {
-        creditedCount += 1;
-        totalCreditedBdt += effReward.amount;
-      }
-    }
+    onStepPath?.(`wallets/${targetMonthKey}`);
+    const creditRes = await creditFinalizedWinnersListClient(
+      targetMonthKey,
+      computed.top10.map((row) => ({
+        winnerId: buildWinnerDocId(targetMonthKey, row.rank),
+        rank: row.rank,
+        userId: row.userId,
+        memberId: row.memberId,
+      })),
+      rewards,
+      nowIso
+    );
 
     return {
       winnerCount: computed.top10.length,
-      creditedCount,
-      totalCreditedBdt,
+      creditedCount: creditRes.creditedCount,
+      totalCreditedBdt: creditRes.totalCreditedBdt,
     };
   }
 
@@ -2722,6 +2772,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     const confirmReFinalize = Boolean(body.confirmReFinalize);
     const note = typeof body.note === 'string' ? body.note.trim().slice(0, 300) : '';
 
+    let activeStepPath = `leaderboardPeriods/${monthKey}`;
     try {
       const periodSnap = await getDoc(doc(db, 'leaderboardPeriods', monthKey));
       if (periodSnap.exists() && periodSnap.data().status === 'finalized' && !confirmReFinalize) {
@@ -2735,6 +2786,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         );
       }
 
+      activeStepPath = 'transactions';
       const [txSnap, userSnap] = await Promise.all([
         getDocs(collection(db, 'transactions')),
         getDocs(collection(db, 'users')),
@@ -2744,17 +2796,21 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         monthKey,
         uid,
         txSnap.docs.map((d) => d.data() as WalletTransaction),
-        userSnap.docs.map((d) => d.data() as UserProfile)
+        userSnap.docs.map((d) => d.data() as UserProfile),
+        (p) => {
+          activeStepPath = p;
+        }
       );
 
       return { ok: true, ...result } as unknown as T;
     } catch (err) {
-      wrapPermError(err, OperationType.WRITE, `leaderboardPeriods/${monthKey}`);
+      wrapPermError(err, OperationType.WRITE, activeStepPath);
     }
   }
 
   // 20F. Main Admin: POST /api/admin/leaderboard/auto-settle
   if (method === 'POST' && path === '/api/admin/leaderboard/auto-settle') {
+    let activeStepPath = 'leaderboardPeriods';
     try {
       const endedMonths = getEndedDhakaMonthKeysToSettle(3);
       if (endedMonths.length === 0) {
@@ -2766,15 +2822,68 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         } as unknown as T;
       }
 
-      const unsettledMonths: string[] = [];
+      const monthsNeedingFullFinalize: string[] = [];
+      const finalizedMonthsNeedingCredit: Array<{
+        monthKey: string;
+        rewards: LeaderboardRankRewardConfig[];
+        pendingWinners: Array<{
+          winnerId: string;
+          rank: number;
+          userId: string;
+          rewardStatus?: string;
+          monetaryValue?: number;
+        }>;
+      }> = [];
+
       for (const mKey of endedMonths) {
-        const pSnap = await getDoc(doc(db, 'leaderboardPeriods', mKey));
+        activeStepPath = `leaderboardPeriods/${mKey}`;
+        const [pSnap, wSnap] = await Promise.all([
+          getDoc(doc(db, 'leaderboardPeriods', mKey)),
+          getDocs(query(collection(db, 'leaderboardWinners'), where('monthKey', '==', mKey))),
+        ]);
+
         if (!pSnap.exists() || pSnap.data()?.status !== 'finalized') {
-          unsettledMonths.push(mKey);
+          monthsNeedingFullFinalize.push(mKey);
+          continue;
+        }
+
+        const pData = pSnap.data() as Record<string, unknown>;
+        const rewards = normalizeRewardConfigs(pData.rewards);
+        const winnerCount = Number(pData.winnerCount ?? 0);
+
+        if (wSnap.empty && winnerCount !== 0) {
+          monthsNeedingFullFinalize.push(mKey);
+          continue;
+        }
+
+        const pendingWinners = wSnap.docs
+          .map((d) => {
+            const wd = d.data() as Record<string, unknown>;
+            return {
+              winnerId: d.id,
+              rank: Number(wd.rank || 0),
+              userId: String(wd.userId || ''),
+              rewardStatus: String(wd.rewardStatus || 'pending'),
+              monetaryValue: Number(wd.monetaryValue || 0),
+            };
+          })
+          .filter(
+            (w) =>
+              w.userId &&
+              (w.rewardStatus === 'pending' || w.rewardStatus === 'approved') &&
+              (w.monetaryValue > 0 || getEffectiveBest10RankReward(w.rank, rewards).amount > 0)
+          );
+
+        if (pendingWinners.length > 0) {
+          finalizedMonthsNeedingCredit.push({
+            monthKey: mKey,
+            rewards,
+            pendingWinners,
+          });
         }
       }
 
-      if (unsettledMonths.length === 0) {
+      if (monthsNeedingFullFinalize.length === 0 && finalizedMonthsNeedingCredit.length === 0) {
         return {
           ok: true,
           settledMonths: [],
@@ -2783,30 +2892,53 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         } as unknown as T;
       }
 
-      const [txSnap, userSnap] = await Promise.all([
-        getDocs(collection(db, 'transactions')),
-        getDocs(collection(db, 'users')),
-      ]);
-      const allTxs = txSnap.docs.map((d) => d.data() as WalletTransaction);
-      const allUsers = userSnap.docs.map((d) => d.data() as UserProfile);
-
       let totalCreditedCount = 0;
       let totalCreditedBdt = 0;
+      const settledMonths: string[] = [];
 
-      for (const mKey of unsettledMonths) {
-        const res = await finalizeAndCreditMonthClient(mKey, uid, allTxs, allUsers);
-        totalCreditedCount += res.creditedCount;
-        totalCreditedBdt += res.totalCreditedBdt;
+      if (monthsNeedingFullFinalize.length > 0) {
+        activeStepPath = 'transactions';
+        const [txSnap, userSnap] = await Promise.all([
+          getDocs(collection(db, 'transactions')),
+          getDocs(collection(db, 'users')),
+        ]);
+        const allTxs = txSnap.docs.map((d) => d.data() as WalletTransaction);
+        const allUsers = userSnap.docs.map((d) => d.data() as UserProfile);
+
+        for (const mKey of monthsNeedingFullFinalize) {
+          const res = await finalizeAndCreditMonthClient(mKey, uid, allTxs, allUsers, (p) => {
+            activeStepPath = p;
+          });
+          totalCreditedCount += res.creditedCount;
+          totalCreditedBdt += res.totalCreditedBdt;
+          settledMonths.push(mKey);
+        }
+      }
+
+      if (finalizedMonthsNeedingCredit.length > 0) {
+        const nowIso = new Date().toISOString();
+        for (const item of finalizedMonthsNeedingCredit) {
+          activeStepPath = `wallets/${item.monthKey}`;
+          const creditRes = await creditFinalizedWinnersListClient(
+            item.monthKey,
+            item.pendingWinners,
+            item.rewards,
+            nowIso
+          );
+          totalCreditedCount += creditRes.creditedCount;
+          totalCreditedBdt += creditRes.totalCreditedBdt;
+          settledMonths.push(item.monthKey);
+        }
       }
 
       return {
         ok: true,
-        settledMonths: unsettledMonths,
+        settledMonths,
         totalCreditedCount,
         totalCreditedBdt,
       } as unknown as T;
     } catch (err) {
-      wrapPermError(err, OperationType.WRITE, 'leaderboardPeriods');
+      wrapPermError(err, OperationType.WRITE, activeStepPath);
     }
   }
 
@@ -3219,45 +3351,52 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
 
         const basePool = getInitialPoolForDayType(dhaka.dayType, configPools);
         const baseStats = computePoolStats(basePool);
-        const maxSlots = sessionData
-          ? Math.min(SPIN_MAX_DAILY_PARTICIPANTS, Number(sessionData.maxSlots || baseStats.totalSlots))
-          : Math.min(SPIN_MAX_DAILY_PARTICIPANTS, baseStats.totalSlots);
-        const maxBudgetBdt = sessionData
-          ? Math.min(
-              SPIN_MAX_DAILY_BUDGET_BDT,
-              Number(sessionData.maxBudgetBdt ?? baseStats.totalBudgetBdt)
-            )
-          : Math.min(SPIN_MAX_DAILY_BUDGET_BDT, baseStats.totalBudgetBdt);
+        const maxSlots = Math.trunc(
+          sessionData
+            ? Math.min(SPIN_MAX_DAILY_PARTICIPANTS, Number(sessionData.maxSlots || baseStats.totalSlots))
+            : Math.min(SPIN_MAX_DAILY_PARTICIPANTS, baseStats.totalSlots)
+        );
+        const maxBudgetBdt = Math.trunc(
+          sessionData
+            ? Math.min(
+                SPIN_MAX_DAILY_BUDGET_BDT,
+                Number(sessionData.maxBudgetBdt ?? baseStats.totalBudgetBdt)
+              )
+            : Math.min(SPIN_MAX_DAILY_BUDGET_BDT, baseStats.totalBudgetBdt)
+        );
 
-        const prevParticipants = sessionData ? Number(sessionData.participantsCount || 0) : 0;
+        const prevParticipants = Math.trunc(
+          sessionData ? Number(sessionData.participantsCount || 0) : 0
+        );
         if (prevParticipants >= maxSlots) {
           throw new Error(SPIN_MESSAGES_BN.slotsFull);
         }
 
         const currentPool: SpinPoolCounts = sessionData
           ? {
-              p0: Number(sessionData.remainingPool?.p0 ?? 0),
-              p5: Number(sessionData.remainingPool?.p5 ?? 0),
-              p10: Number(sessionData.remainingPool?.p10 ?? 0),
-              p20: Number(sessionData.remainingPool?.p20 ?? 0),
-              p50: Number(sessionData.remainingPool?.p50 ?? 0),
-              p100: Number(sessionData.remainingPool?.p100 ?? 0),
+              p0: Math.trunc(Number(sessionData.remainingPool?.p0 ?? 0)),
+              p5: Math.trunc(Number(sessionData.remainingPool?.p5 ?? 0)),
+              p10: Math.trunc(Number(sessionData.remainingPool?.p10 ?? 0)),
+              p20: Math.trunc(Number(sessionData.remainingPool?.p20 ?? 0)),
+              p50: Math.trunc(Number(sessionData.remainingPool?.p50 ?? 0)),
+              p100: Math.trunc(Number(sessionData.remainingPool?.p100 ?? 0)),
             }
           : basePool;
 
         const { prizeAmount, nextPool } = selectRandomPrizeFromPool(currentPool);
-        const prizeLabel = getSpinPrizeLabelBn(prizeAmount);
-        const isWinner = prizeAmount > 0;
+        const intPrize = Math.trunc(prizeAmount) as typeof prizeAmount;
+        const prizeLabel = getSpinPrizeLabelBn(intPrize);
+        const isWinner = intPrize > 0;
         const nextParticipants = prevParticipants + 1;
-        const prevWinners = sessionData ? Number(sessionData.winnerCount || 0) : 0;
-        const prevPayout = sessionData ? Number(sessionData.totalPayoutBdt || 0) : 0;
+        const prevWinners = Math.trunc(sessionData ? Number(sessionData.winnerCount || 0) : 0);
+        const prevPayout = Math.trunc(sessionData ? Number(sessionData.totalPayoutBdt || 0) : 0);
 
-        if (prevPayout + prizeAmount > maxBudgetBdt) {
+        if (prevPayout + intPrize > maxBudgetBdt) {
           throw new Error(SPIN_MESSAGES_BN.slotsFull);
         }
 
         const uData = userSnap.data();
-        const memberId = String(uData.memberId || 'MTS-000000');
+        const memberId = sanitizeMemberCode(uData.memberId);
         const memberName = String(uData.fullName || 'Member').slice(0, 300) || 'Member';
         const photoAssetId = sanitizeFirestoreId(uData.photoAssetId, '');
         const actorRole =
@@ -3268,7 +3407,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
             isEnabled: true,
             participantsCount: nextParticipants,
             winnerCount: prevWinners + (isWinner ? 1 : 0),
-            totalPayoutBdt: prevPayout + prizeAmount,
+            totalPayoutBdt: prevPayout + intPrize,
             remainingPool: nextPool,
             lastRecordId: recordId,
             lastSpinnerUid: uid,
@@ -3283,7 +3422,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
             maxBudgetBdt,
             participantsCount: nextParticipants,
             winnerCount: isWinner ? 1 : 0,
-            totalPayoutBdt: prizeAmount,
+            totalPayoutBdt: intPrize,
             remainingPool: nextPool,
             lastRecordId: recordId,
             lastSpinnerUid: uid,
@@ -3300,7 +3439,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           memberName,
           photoAssetId,
           dayType: dhaka.dayType,
-          prizeAmount,
+          prizeAmount: intPrize,
           prizeLabel,
           isWinner,
           slotNumber: nextParticipants,
@@ -3319,9 +3458,9 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           action: 'spin_played',
           sessionDate: dhaka.sessionDate,
           recordId,
-          prizeAmount,
+          prizeAmount: intPrize,
           walletTransactionId: isWinner ? txId : '',
-          summary: `${memberId} (${memberName}) spun slot #${nextParticipants}/${maxSlots} on ${dhaka.sessionDate} (${dhaka.dayType}) -> ${prizeAmount} BDT`.slice(
+          summary: `${memberId} (${memberName}) spun slot #${nextParticipants}/${maxSlots} on ${dhaka.sessionDate} (${dhaka.dayType}) -> ${intPrize} BDT`.slice(
             0,
             480
           ),

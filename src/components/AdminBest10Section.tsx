@@ -16,6 +16,7 @@ import {
 import { db, OperationType, handleFirestoreError } from '../lib/firebase';
 import { apiRequest, formatBdt, formatDateTime } from '../lib/api';
 import {
+  BEST10_AUTO_SETTLE_START_MONTH,
   computeMonthlyLeaderboardFromTransactions,
   createEmptyRewardConfigs,
   formatDhakaDateTime,
@@ -114,7 +115,13 @@ export function AdminBest10Section({
     return () => unsub();
   }, []);
 
-  // Subscribe to selected month's projections; only load winners/admin notes when on Winners tab
+  const activePeriod = useMemo(
+    () => periods.find((p) => p.monthKey === selectedMonthKey) || null,
+    [periods, selectedMonthKey]
+  );
+  const isFinalized = activePeriod?.status === 'finalized';
+
+  // Subscribe to selected month's projections; load winners whenever on Winners tab or month is finalized
   useEffect(() => {
     setMonthEntriesLoaded(false);
     const unsubs = [
@@ -128,7 +135,7 @@ export function AdminBest10Section({
       ),
     ];
 
-    if (subTab === 'winners') {
+    if (subTab === 'winners' || isFinalized) {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'leaderboardWinners'), where('monthKey', '==', selectedMonthKey)),
@@ -138,7 +145,12 @@ export function AdminBest10Section({
             setWinners(list);
           },
           (err) => handleFirestoreError(err, OperationType.LIST, 'leaderboardWinners')
-        ),
+        )
+      );
+    }
+
+    if (subTab === 'winners') {
+      unsubs.push(
         onSnapshot(
           query(collection(db, 'leaderboardAdminNotes'), where('monthKey', '==', selectedMonthKey)),
           (snap) => {
@@ -150,13 +162,20 @@ export function AdminBest10Section({
     }
 
     return () => unsubs.forEach((u) => u());
-  }, [selectedMonthKey, subTab]);
+  }, [selectedMonthKey, subTab, isFinalized]);
 
-  const activePeriod = useMemo(
-    () => periods.find((p) => p.monthKey === selectedMonthKey) || null,
-    [periods, selectedMonthKey]
-  );
-  const isFinalized = activePeriod?.status === 'finalized';
+  const uncreditedFinalizedWinners = useMemo(() => {
+    if (!isFinalized || selectedMonthKey < BEST10_AUTO_SETTLE_START_MONTH || selectedMonthKey >= currentMonthKey) {
+      return [];
+    }
+    return winners.filter((w) => {
+      const st = w.rewardStatus || 'pending';
+      if (st !== 'pending' && st !== 'approved') return false;
+      const eff = getEffectiveBest10RankReward(w.rank, activePeriod?.rewards);
+      const amt = Number(w.monetaryValue || 0) > 0 ? Number(w.monetaryValue) : eff.amount;
+      return amt > 0;
+    });
+  }, [isFinalized, selectedMonthKey, currentMonthKey, winners, activePeriod?.rewards]);
 
   // Populate reward draft form whenever selectedMonthKey or activePeriod updates
   useEffect(() => {
@@ -670,6 +689,35 @@ export function AdminBest10Section({
           })}
         </div>
       </div>
+
+      {uncreditedFinalizedWinners.length > 0 && (
+        <div className="rounded-2xl bg-amber-500/12 border border-amber-400/40 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-bold text-amber-200">
+                {bounds.monthLabel}: {uncreditedFinalizedWinners.length} Winner Wallets Still Uncredited
+              </p>
+              <p className="text-xs text-amber-100/80 mt-0.5">
+                {bounds.monthLabel} is finalized, but {uncreditedFinalizedWinners.length} Best 10 winner(s) still have pending rewards. Click the button to credit their wallets automatically now.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={busyAction === 'auto_settle'}
+            onClick={() => void handleAutoSettleEndedMonths()}
+            className="min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-2 shrink-0"
+          >
+            <Gift className="w-4 h-4" />
+            <span>
+              {busyAction === 'auto_settle'
+                ? 'Crediting Wallets...'
+                : `Credit ${uncreditedFinalizedWinners.length} Winner Wallets Now`}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* SUB-TAB 1: LIVE STANDINGS & ALL MEMBER MONTHLY EARNINGS */}
       {subTab === 'standings' && (

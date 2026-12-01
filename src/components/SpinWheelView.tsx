@@ -21,7 +21,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { db, OperationType, handleFirestoreError } from '../lib/firebase';
+import { db } from '../lib/firebase';
 import { apiRequest, formatBdt, toMillis } from '../lib/api';
 import {
   SPIN_MAX_DAILY_PARTICIPANTS,
@@ -126,7 +126,10 @@ export function SpinWheelView({
       (snap) => {
         setSpinConfig(snap.exists() ? (snap.data() as SpinConfig) : createDefaultSpinConfig());
       },
-      (err) => handleFirestoreError(err, OperationType.GET, 'spinConfig/global')
+      (err) => {
+        console.error('Spin config listener error:', err);
+        setSpinError('স্পিন কনফিগারেশন লোড করতে সমস্যা হয়েছে। অনুগ্রহ করে পেজ রিফ্রেশ করুন।');
+      }
     );
   }, []);
 
@@ -137,7 +140,10 @@ export function SpinWheelView({
       (snap) => {
         setTodaySession(snap.exists() ? (snap.data() as SpinSession) : null);
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `spinSessions/${dhaka.sessionDate}`)
+      (err) => {
+        console.error('Spin session listener error:', err);
+        setSpinError('আজকের স্পিন সেশন লোড করতে সমস্যা হয়েছে। অনুগ্রহ করে পেজ রিফ্রেশ করুন।');
+      }
     );
   }, [dhaka.sessionDate]);
 
@@ -149,7 +155,10 @@ export function SpinWheelView({
       (snap) => {
         setTodayMyRecord(snap.exists() ? (snap.data() as SpinRecord) : null);
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `spinRecords/${recId}`)
+      (err) => {
+        console.error('Spin today record listener error:', err);
+        setSpinError('আপনার আজকের স্পিন তথ্য লোড করতে সমস্যা হয়েছে। অনুগ্রহ করে পেজ রিফ্রেশ করুন।');
+      }
     );
   }, [dhaka.sessionDate, profile.uid]);
 
@@ -165,7 +174,9 @@ export function SpinWheelView({
         });
         setMyHistory(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'spinRecords')
+      (err) => {
+        console.error('Spin personal history listener error:', err);
+      }
     );
   }, [profile.uid]);
 
@@ -178,7 +189,9 @@ export function SpinWheelView({
         list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
         setWinnerRecords(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'spinRecords')
+      (err) => {
+        console.error('Spin winners listener error:', err);
+      }
     );
   }, []);
 

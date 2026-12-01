@@ -42,6 +42,7 @@ import {
   sanitizeMemberCode,
 } from './src/lib/leaderboard.ts';
 import type {
+  LeaderboardRankRewardConfig,
   SpinPoolCounts,
   SpinPrizeAmount,
   UserProfile,
@@ -3112,8 +3113,18 @@ async function startServer() {
             announcementDate: String(existingPeriod.data.announcementDate || '').slice(0, 40),
             rewardNote: String(existingPeriod.data.rewardNote || '').slice(0, 1000),
             rewards,
-            finalizedAt: nowIso,
-            finalizedBy: admin.uid,
+            finalizedAt:
+              existingPeriod.data.status === 'finalized' &&
+              typeof existingPeriod.data.finalizedAt === 'string' &&
+              existingPeriod.data.finalizedAt
+                ? existingPeriod.data.finalizedAt
+                : nowIso,
+            finalizedBy:
+              existingPeriod.data.status === 'finalized' &&
+              typeof existingPeriod.data.finalizedBy === 'string' &&
+              existingPeriod.data.finalizedBy
+                ? existingPeriod.data.finalizedBy
+                : admin.uid,
             winnerCount: computed.top10.length,
             lastSyncedAt: nowIso,
             createdAt: preserveTimestamp(existingPeriod.raw, 'createdAt'),
@@ -3459,6 +3470,209 @@ async function startServer() {
     }
   );
 
+  async function creditFinalizedWinnersListServer(
+    targetMonthKey: string,
+    adminIdToken: string,
+    winnersToCredit: Array<{
+      winnerId: string;
+      rank: number;
+      userId: string;
+      memberId?: string;
+      rewardStatus?: string;
+      monetaryValue?: number;
+    }>,
+    rewards: LeaderboardRankRewardConfig[],
+    nowIso: string
+  ): Promise<{ creditedCount: number; totalCreditedBdt: number }> {
+    const bounds = getDhakaMonthBounds(targetMonthKey);
+    let creditedCount = 0;
+    let totalCreditedBdt = 0;
+
+    for (const row of winnersToCredit) {
+      const winnerId = row.winnerId;
+      if (!winnerId || !VALID_ID_REGEX.test(winnerId)) continue;
+      if (row.rewardStatus === 'cancelled' || row.rewardStatus === 'awarded') continue;
+
+      const effReward = getEffectiveBest10RankReward(row.rank, rewards);
+      const storedAmt = Number(row.monetaryValue || 0);
+      const rewardAmount =
+        storedAmt > 0 ? Math.round(storedAmt) : Math.round(effReward.amount);
+      if (rewardAmount <= 0) continue;
+
+      const rewardTxId = buildLeaderboardRewardTxId(targetMonthKey, row.userId);
+      if (!VALID_ID_REGEX.test(rewardTxId) || rewardTxId.length > 128) continue;
+
+      const notifId = `notif_lb_${targetMonthKey}_${row.userId}`.slice(0, 128);
+
+      const didCredit = await runAtomicTransaction(adminIdToken, async (tx) => {
+        const [txDoc, winDoc, walletDoc, userDoc, notifDoc] = await Promise.all([
+          tx.get('transactions', rewardTxId),
+          tx.get('leaderboardWinners', winnerId),
+          tx.get('wallets', row.userId),
+          tx.get('users', row.userId),
+          tx.get('notifications', notifId),
+        ]);
+
+        const txWrites: RestWriteOperation[] = [];
+
+        if (txDoc) {
+          if (winDoc && winDoc.data.rewardStatus !== 'awarded') {
+            txWrites.push(
+              buildReplaceUpdateWrite(
+                'leaderboardWinners',
+                winnerId,
+                {
+                  ...winDoc.data,
+                  rewardStatus: 'awarded',
+                  deliveredAt: String(winDoc.data.deliveredAt || nowIso),
+                  createdAt: preserveTimestamp(winDoc.raw, 'createdAt'),
+                },
+                winDoc.updateTime
+              )
+            );
+          }
+          return { writes: txWrites, result: false };
+        }
+
+        if (winDoc) {
+          const st = String(winDoc.data.rewardStatus || '');
+          if (st === 'cancelled' || st === 'awarded') {
+            return { writes: [], result: false };
+          }
+        }
+
+        const safeMemberId = sanitizeMemberCode(
+          userDoc ? userDoc.data.memberId : row.memberId
+        );
+
+        if (walletDoc) {
+          txWrites.push(
+            buildReplaceUpdateWrite(
+              'wallets',
+              row.userId,
+              {
+                ...walletDoc.data,
+                availableBalance: Number(walletDoc.data.availableBalance || 0) + rewardAmount,
+                totalEarnings: Number(walletDoc.data.totalEarnings || 0) + rewardAmount,
+                lastCreditedSubmissionId: winnerId,
+                createdAt: preserveTimestamp(walletDoc.raw, 'createdAt'),
+              },
+              walletDoc.updateTime
+            )
+          );
+        } else {
+          txWrites.push(
+            buildCreateWrite(
+              'wallets',
+              row.userId,
+              {
+                userId: row.userId,
+                memberId: safeMemberId,
+                availableBalance: rewardAmount,
+                totalEarnings: rewardAmount,
+                totalWithdrawals: 0,
+                totalWithdrawalFees: 0,
+                reservedWithdrawals: 0,
+                lastWithdrawalId: '',
+                lastCreditedSubmissionId: winnerId,
+              },
+              ['createdAt', 'updatedAt']
+            )
+          );
+        }
+
+        if (userDoc) {
+          txWrites.push(
+            buildReplaceUpdateWrite(
+              'users',
+              row.userId,
+              {
+                ...userDoc.data,
+                totalEarnings: Number(userDoc.data.totalEarnings || 0) + rewardAmount,
+                createdAt: preserveTimestamp(userDoc.raw, 'createdAt'),
+              },
+              userDoc.updateTime
+            )
+          );
+        }
+
+        txWrites.push(
+          buildCreateWrite(
+            'transactions',
+            rewardTxId,
+            {
+              transactionId: rewardTxId,
+              userId: row.userId,
+              memberId: safeMemberId,
+              type: 'leaderboard_reward',
+              amount: rewardAmount,
+              feeAmount: 0,
+              netAmount: rewardAmount,
+              direction: 'credit',
+              description: `${bounds.monthLabel} Best 10 Rank #${row.rank} Reward Credited (৳${rewardAmount})`.slice(
+                0,
+                240
+              ),
+              referenceId: winnerId,
+              taskCode: targetMonthKey,
+              taskName: `${bounds.monthLabel} Best 10 #${row.rank}`,
+              submissionId: winnerId,
+              approvedAt: nowIso,
+            },
+            ['createdAt']
+          )
+        );
+
+        if (winDoc) {
+          txWrites.push(
+            buildReplaceUpdateWrite(
+              'leaderboardWinners',
+              winnerId,
+              {
+                ...winDoc.data,
+                rewardStatus: 'awarded',
+                deliveredAt: nowIso,
+                monetaryValue: rewardAmount,
+                prizeTitle: effReward.title,
+                prizeDescription: effReward.description,
+                createdAt: preserveTimestamp(winDoc.raw, 'createdAt'),
+              },
+              winDoc.updateTime
+            )
+          );
+        }
+
+        if (!notifDoc && VALID_ID_REGEX.test(notifId)) {
+          txWrites.push(
+            buildCreateWrite(
+              'notifications',
+              notifId,
+              {
+                notificationId: notifId,
+                userId: row.userId,
+                type: 'leaderboard_reward',
+                title: `Best 10 Rank #${row.rank} Reward Credited!`,
+                message: `Congratulations! You finished Rank #${row.rank} in ${bounds.monthLabel} Best 10 and ৳${rewardAmount} has been automatically added to your wallet.`,
+                referenceId: winnerId,
+                isRead: false,
+              },
+              ['createdAt', 'updatedAt']
+            )
+          );
+        }
+
+        return { writes: txWrites, result: true };
+      });
+
+      if (didCredit) {
+        creditedCount += 1;
+        totalCreditedBdt += rewardAmount;
+      }
+    }
+
+    return { creditedCount, totalCreditedBdt };
+  }
+
   // 11F. Auto-Settle Ended Dhaka Calendar Months (>= 2026-11) & Credit Top 10 Wallets
   app.post(
     '/api/admin/leaderboard/auto-settle',
@@ -3479,15 +3693,64 @@ async function startServer() {
           return;
         }
 
-        const unsettledMonths: string[] = [];
+        const monthsNeedingFullFinalize: string[] = [];
+        const finalizedMonthsNeedingCredit: Array<{
+          monthKey: string;
+          rewards: LeaderboardRankRewardConfig[];
+          pendingWinners: Array<{
+            winnerId: string;
+            rank: number;
+            userId: string;
+            rewardStatus?: string;
+            monetaryValue?: number;
+          }>;
+        }> = [];
+
         for (const mKey of endedMonths) {
-          const pSnap = await getDocRest('leaderboardPeriods', mKey, admin.idToken);
+          const [pSnap, wDocs] = await Promise.all([
+            getDocRest('leaderboardPeriods', mKey, admin.idToken),
+            queryByUserFieldRest('leaderboardWinners', 'monthKey', mKey, admin.idToken),
+          ]);
+
           if (!pSnap || pSnap.data?.status !== 'finalized') {
-            unsettledMonths.push(mKey);
+            monthsNeedingFullFinalize.push(mKey);
+            continue;
+          }
+
+          const rewards = normalizeRewardConfigs(pSnap.data.rewards);
+          const winnerCount = Number(pSnap.data.winnerCount ?? 0);
+
+          if (wDocs.length === 0 && winnerCount !== 0) {
+            monthsNeedingFullFinalize.push(mKey);
+            continue;
+          }
+
+          const pendingWinners = wDocs
+            .map((d) => ({
+              winnerId: String(d.data.winnerId || d.raw.name.split('/').pop() || ''),
+              rank: Number(d.data.rank || 0),
+              userId: String(d.data.userId || ''),
+              rewardStatus: String(d.data.rewardStatus || 'pending'),
+              monetaryValue: Number(d.data.monetaryValue || 0),
+            }))
+            .filter(
+              (w) =>
+                w.winnerId &&
+                w.userId &&
+                (w.rewardStatus === 'pending' || w.rewardStatus === 'approved') &&
+                (w.monetaryValue > 0 || getEffectiveBest10RankReward(w.rank, rewards).amount > 0)
+            );
+
+          if (pendingWinners.length > 0) {
+            finalizedMonthsNeedingCredit.push({
+              monthKey: mKey,
+              rewards,
+              pendingWinners,
+            });
           }
         }
 
-        if (unsettledMonths.length === 0) {
+        if (monthsNeedingFullFinalize.length === 0 && finalizedMonthsNeedingCredit.length === 0) {
           res.json({
             ok: true,
             settledMonths: [],
@@ -3497,23 +3760,43 @@ async function startServer() {
           return;
         }
 
-        const [txDocs, userDocs] = await Promise.all([
-          listCollectionRest<WalletTransaction>('transactions', admin.idToken, 4000),
-          listCollectionRest<UserProfile>('users', admin.idToken, 2000),
-        ]);
-
         let totalCreditedCount = 0;
         let totalCreditedBdt = 0;
+        const settledMonths: string[] = [];
 
-        for (const mKey of unsettledMonths) {
-          const out = await finalizeAndCreditMonthServer(mKey, admin, txDocs, userDocs);
-          totalCreditedCount += out.creditedCount;
-          totalCreditedBdt += out.totalCreditedBdt;
+        if (monthsNeedingFullFinalize.length > 0) {
+          const [txDocs, userDocs] = await Promise.all([
+            listCollectionRest<WalletTransaction>('transactions', admin.idToken, 4000),
+            listCollectionRest<UserProfile>('users', admin.idToken, 2000),
+          ]);
+
+          for (const mKey of monthsNeedingFullFinalize) {
+            const out = await finalizeAndCreditMonthServer(mKey, admin, txDocs, userDocs);
+            totalCreditedCount += out.creditedCount;
+            totalCreditedBdt += out.totalCreditedBdt;
+            settledMonths.push(mKey);
+          }
+        }
+
+        if (finalizedMonthsNeedingCredit.length > 0) {
+          const nowIso = new Date().toISOString();
+          for (const item of finalizedMonthsNeedingCredit) {
+            const out = await creditFinalizedWinnersListServer(
+              item.monthKey,
+              admin.idToken,
+              item.pendingWinners,
+              item.rewards,
+              nowIso
+            );
+            totalCreditedCount += out.creditedCount;
+            totalCreditedBdt += out.totalCreditedBdt;
+            settledMonths.push(item.monthKey);
+          }
         }
 
         res.json({
           ok: true,
-          settledMonths: unsettledMonths,
+          settledMonths,
           totalCreditedCount,
           totalCreditedBdt,
         });
@@ -3985,26 +4268,32 @@ async function startServer() {
 
           const basePool = getInitialPoolForDayType(dhaka.dayType, configForPool);
           const baseStats = computePoolStats(basePool);
-          const maxSlots = sessionDoc
-            ? Math.min(SPIN_MAX_DAILY_PARTICIPANTS, Number(sessionDoc.data.maxSlots || baseStats.totalSlots))
-            : Math.min(SPIN_MAX_DAILY_PARTICIPANTS, baseStats.totalSlots);
-          const maxBudgetBdt = sessionDoc
-            ? Math.min(SPIN_MAX_DAILY_BUDGET_BDT, Number(sessionDoc.data.maxBudgetBdt ?? baseStats.totalBudgetBdt))
-            : Math.min(SPIN_MAX_DAILY_BUDGET_BDT, baseStats.totalBudgetBdt);
+          const maxSlots = Math.trunc(
+            sessionDoc
+              ? Math.min(SPIN_MAX_DAILY_PARTICIPANTS, Number(sessionDoc.data.maxSlots || baseStats.totalSlots))
+              : Math.min(SPIN_MAX_DAILY_PARTICIPANTS, baseStats.totalSlots)
+          );
+          const maxBudgetBdt = Math.trunc(
+            sessionDoc
+              ? Math.min(SPIN_MAX_DAILY_BUDGET_BDT, Number(sessionDoc.data.maxBudgetBdt ?? baseStats.totalBudgetBdt))
+              : Math.min(SPIN_MAX_DAILY_BUDGET_BDT, baseStats.totalBudgetBdt)
+          );
 
-          const prevParticipants = sessionDoc ? Number(sessionDoc.data.participantsCount || 0) : 0;
+          const prevParticipants = Math.trunc(
+            sessionDoc ? Number(sessionDoc.data.participantsCount || 0) : 0
+          );
           if (prevParticipants >= maxSlots) {
             throw new HttpError(409, SPIN_MESSAGES_BN.slotsFull);
           }
 
           const currentPool: SpinPoolCounts = sessionDoc
             ? {
-                p0: Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p0 ?? 0),
-                p5: Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p5 ?? 0),
-                p10: Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p10 ?? 0),
-                p20: Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p20 ?? 0),
-                p50: Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p50 ?? 0),
-                p100: Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p100 ?? 0),
+                p0: Math.trunc(Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p0 ?? 0)),
+                p5: Math.trunc(Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p5 ?? 0)),
+                p10: Math.trunc(Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p10 ?? 0)),
+                p20: Math.trunc(Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p20 ?? 0)),
+                p50: Math.trunc(Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p50 ?? 0)),
+                p100: Math.trunc(Number((sessionDoc.data.remainingPool as Record<string, unknown>)?.p100 ?? 0)),
               }
             : basePool;
 
@@ -4014,14 +4303,14 @@ async function startServer() {
           const prizeLabel = getSpinPrizeLabelBn(prizeAmount);
           const isWinner = prizeAmount > 0;
           const nextParticipants = prevParticipants + 1;
-          const prevWinners = sessionDoc ? Number(sessionDoc.data.winnerCount || 0) : 0;
-          const prevPayout = sessionDoc ? Number(sessionDoc.data.totalPayoutBdt || 0) : 0;
+          const prevWinners = Math.trunc(sessionDoc ? Number(sessionDoc.data.winnerCount || 0) : 0);
+          const prevPayout = Math.trunc(sessionDoc ? Number(sessionDoc.data.totalPayoutBdt || 0) : 0);
 
           if (prevPayout + prizeAmount > maxBudgetBdt) {
             throw new HttpError(409, SPIN_MESSAGES_BN.slotsFull);
           }
 
-          const memberId = String(userDoc.data.memberId || 'MTS-000000');
+          const memberId = sanitizeMemberCode(userDoc.data.memberId);
           const memberName = String(userDoc.data.fullName || 'Member').slice(0, 300) || 'Member';
           const photoAssetId = sanitizeFirestoreId(userDoc.data.photoAssetId, '');
           const actorRole =

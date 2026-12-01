@@ -144,7 +144,7 @@ function AdminOnlyWorkspace({
     return () => window.clearInterval(timer);
   }, []);
 
-  // Automatically settle & credit rewards for ended months (>= 2026-11) with minimal quota (1 cached check)
+  // Automatically settle & credit rewards for ended months (>= 2026-11) with minimal quota
   useEffect(() => {
     if (profile.role !== 'admin') return;
     const endedMonths = getEndedDhakaMonthKeysToSettle(2);
@@ -152,7 +152,7 @@ function AdminOnlyWorkspace({
 
     const unsetCacheKey = endedMonths.find((mKey) => {
       try {
-        return window.localStorage.getItem(`mts_best10_settled_${mKey}`) !== '1';
+        return window.localStorage.getItem(`mts_best10_settled_v2_${mKey}`) !== '1';
       } catch {
         return true;
       }
@@ -165,16 +165,34 @@ function AdminOnlyWorkspace({
     (async () => {
       try {
         let needsSettle = false;
+        const alreadyFullySettledMonths: string[] = [];
+
         for (const mKey of endedMonths) {
-          const pSnap = await getDoc(doc(db, 'leaderboardPeriods', mKey));
-          if (pSnap.exists() && pSnap.data()?.status === 'finalized') {
-            try {
-              window.localStorage.setItem(`mts_best10_settled_${mKey}`, '1');
-            } catch {
-              // Ignore storage quota issues
-            }
+          const [pSnap, wSnap] = await Promise.all([
+            getDoc(doc(db, 'leaderboardPeriods', mKey)),
+            getDocs(query(collection(db, 'leaderboardWinners'), where('monthKey', '==', mKey))),
+          ]);
+
+          const isFinalized = pSnap.exists() && pSnap.data()?.status === 'finalized';
+          const winnerCount = Number(pSnap.data()?.winnerCount ?? 0);
+          const hasMissingWinners = isFinalized && wSnap.empty && winnerCount !== 0;
+          const hasUncreditedWinners = wSnap.docs.some((d) => {
+            const st = String(d.data()?.rewardStatus || '');
+            return st === 'pending' || st === 'approved';
+          });
+
+          if (isFinalized && !hasMissingWinners && !hasUncreditedWinners) {
+            alreadyFullySettledMonths.push(mKey);
           } else {
             needsSettle = true;
+          }
+        }
+
+        for (const mKey of alreadyFullySettledMonths) {
+          try {
+            window.localStorage.setItem(`mts_best10_settled_v2_${mKey}`, '1');
+          } catch {
+            // Ignore storage quota issues
           }
         }
 
@@ -182,7 +200,7 @@ function AdminOnlyWorkspace({
           await apiRequest('/api/admin/leaderboard/auto-settle', { method: 'POST' });
           for (const mKey of endedMonths) {
             try {
-              window.localStorage.setItem(`mts_best10_settled_${mKey}`, '1');
+              window.localStorage.setItem(`mts_best10_settled_v2_${mKey}`, '1');
             } catch {
               // Ignore storage quota issues
             }
