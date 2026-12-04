@@ -470,18 +470,15 @@ export function AdminBest10Section({
           ', '
         )}. Rewards stay Pending until you click "Approve" beside each member's name.`;
         setSettleFeedback({ type: 'success', text: msg });
-        onBanner({ type: 'success', text: msg });
       } else {
         const msg =
           'All ended Best 10 months (from November 2026 onward) already have finalized lists generated. Open a finalized month to approve member rewards individually.';
         setSettleFeedback({ type: 'success', text: msg });
-        onBanner({ type: 'success', text: msg });
       }
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Could not generate ended month Best 10 final lists.';
       setSettleFeedback({ type: 'error', text: msg });
-      onBanner({ type: 'error', text: msg });
     } finally {
       setBusyAction(null);
     }
@@ -511,12 +508,10 @@ export function AdminBest10Section({
             res.creditedAmount || expectedAmt
           )} added to member wallet!`;
       setSettleFeedback({ type: 'success', text: msg });
-      onBanner({ type: 'success', text: msg });
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Failed to approve Best 10 winner reward.';
       setSettleFeedback({ type: 'error', text: msg });
-      onBanner({ type: 'error', text: msg });
     } finally {
       setBusyAction(null);
     }

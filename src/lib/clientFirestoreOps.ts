@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   query,
   runTransaction,
@@ -112,19 +113,35 @@ function preservedOrServerTimestamp(val: unknown): unknown {
   return serverTimestamp();
 }
 
+async function getDocFreshFromServer(ref: ReturnType<typeof doc>) {
+  try {
+    return await getDocFromServer(ref);
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.toLowerCase().includes('offline') ||
+        err.message.toLowerCase().includes('unavailable'))
+    ) {
+      return getDoc(ref);
+    }
+    throw err;
+  }
+}
+
 function writeOrUpdateDocInBatch(
   batch: ReturnType<typeof writeBatch>,
   ref: ReturnType<typeof doc>,
   payload: Record<string, unknown>,
-  existing?: Record<string, unknown>
+  _existing?: Record<string, unknown>
 ) {
-  if (existing && isValidFirestoreTimestamp(existing.createdAt)) {
-    const updatePayload = { ...payload };
-    delete updatePayload.createdAt;
-    batch.update(ref, updatePayload);
-  } else {
-    batch.set(ref, payload);
-  }
+  // Always perform a clean full-document set() with server timestamps so any stale/legacy
+  // extra fields from older schemas are wiped cleanly and Firestore rules `hasOnly` /
+  // `createdAt == request.time` pass deterministically for Main Admin Best 10 writes.
+  batch.set(ref, {
+    ...payload,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
 }
 
 function buildNormalizedMonthlyEarningPayload(
@@ -1811,7 +1828,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     let activeStepPath = `leaderboardPeriods/${monthKey}`;
     try {
       const periodRef = doc(db, 'leaderboardPeriods', monthKey);
-      const periodSnap = await getDoc(periodRef);
+      const periodSnap = await getDocFreshFromServer(periodRef);
       const isFinalized = periodSnap.exists() && periodSnap.data().status === 'finalized';
 
       if (isFinalized && !confirmFinalizedEdit) {
@@ -1921,7 +1938,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     let activeStepPath = `leaderboardPeriods/${monthKey}`;
     try {
       const periodRef = doc(db, 'leaderboardPeriods', monthKey);
-      const periodSnap = await getDoc(periodRef);
+      const periodSnap = await getDocFreshFromServer(periodRef);
       const existingPeriodData = periodSnap.exists()
         ? (periodSnap.data() as Record<string, unknown>)
         : undefined;
@@ -2246,7 +2263,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         extractTimestampMs(targetTxData.createdAt);
       const monthKey = getDhakaMonthKey(txMs);
       const periodRef = doc(db, 'leaderboardPeriods', monthKey);
-      const periodSnap = await getDoc(periodRef);
+      const periodSnap = await getDocFreshFromServer(periodRef);
       const isFinalized = periodSnap.exists() && periodSnap.data().status === 'finalized';
 
       if (isFinalized && !confirmFinalizedOverride) {
@@ -2315,7 +2332,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       const [txSnap, userSnap, existingEntrySnap] = await Promise.all([
         getDocs(collection(db, 'transactions')),
         getDocs(collection(db, 'users')),
-        getDoc(doc(db, 'monthlyMemberEarnings', entryId)),
+        getDocFreshFromServer(doc(db, 'monthlyMemberEarnings', entryId)),
       ]);
 
       const computed = computeMonthlyLeaderboardFromTransactions(
@@ -2476,7 +2493,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
   }> {
     const periodRef = doc(db, 'leaderboardPeriods', targetMonthKey);
     onStepPath?.(`leaderboardPeriods/${targetMonthKey}`);
-    const periodSnap = await getDoc(periodRef);
+    const periodSnap = await getDocFreshFromServer(periodRef);
 
     onStepPath?.(`monthlyMemberEarnings/${targetMonthKey}`);
     const existingEntriesSnap = await getDocs(
@@ -2736,7 +2753,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
 
     let activeStepPath = `leaderboardPeriods/${monthKey}`;
     try {
-      const periodSnap = await getDoc(doc(db, 'leaderboardPeriods', monthKey));
+      const periodSnap = await getDocFreshFromServer(doc(db, 'leaderboardPeriods', monthKey));
       if (periodSnap.exists() && periodSnap.data().status === 'finalized' && !confirmReFinalize) {
         throw new Error(
           'This month is already finalized. Confirm re-finalization if you intend to refresh the archived snapshot.'
@@ -2789,7 +2806,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
 
       for (const mKey of endedMonths) {
         activeStepPath = `leaderboardPeriods/${mKey}`;
-        const pSnap = await getDoc(doc(db, 'leaderboardPeriods', mKey));
+        const pSnap = await getDocFreshFromServer(doc(db, 'leaderboardPeriods', mKey));
         activeStepPath = `leaderboardWinners/${mKey}`;
         const wSnap = await getDocs(
           query(collection(db, 'leaderboardWinners'), where('monthKey', '==', mKey))
@@ -2920,11 +2937,25 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         if (existingTxSnap.exists() || currentStatus === 'awarded') {
           if (currentStatus !== 'awarded') {
             activeStepPath = `leaderboardWinners/${winnerId}`;
-            tx.update(winRef, {
-              rewardStatus: 'awarded',
-              deliveredAt: String(winData.deliveredAt || nowIso),
-              updatedAt: serverTimestamp(),
-            });
+            tx.set(
+              winRef,
+              buildNormalizedWinnerPayload({
+                winnerId,
+                monthKey,
+                rank,
+                userId: memberUid,
+                displayName: String(winData.displayName || 'Member'),
+                photoAssetId: winData.photoAssetId,
+                eligibleEarnings: Number(winData.eligibleEarnings || 1),
+                approvedTaskCount: Number(winData.approvedTaskCount || 1),
+                reachedAtMs: Number(winData.reachedAtMs || 0),
+                prizeTitle: String(winData.prizeTitle || effReward.title),
+                prizeDescription: String(winData.prizeDescription || effReward.description),
+                monetaryValue: rewardAmount,
+                rewardStatus: 'awarded',
+                deliveredAt: String(winData.deliveredAt || nowIso),
+              })
+            );
           }
           return {
             alreadyApproved: true,
@@ -3000,19 +3031,31 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         });
 
         activeStepPath = `leaderboardWinners/${winnerId}`;
-        tx.update(winRef, {
-          rewardStatus: 'awarded',
-          deliveredAt: nowIso,
-          monetaryValue: rewardAmount,
-          prizeTitle: effReward.title,
-          prizeDescription: effReward.description,
-          updatedAt: serverTimestamp(),
-        });
+        tx.set(
+          winRef,
+          buildNormalizedWinnerPayload({
+            winnerId,
+            monthKey,
+            rank,
+            userId: memberUid,
+            displayName: String(winData.displayName || 'Member'),
+            photoAssetId: winData.photoAssetId,
+            eligibleEarnings: Number(winData.eligibleEarnings || 1),
+            approvedTaskCount: Number(winData.approvedTaskCount || 1),
+            reachedAtMs: Number(winData.reachedAtMs || 0),
+            prizeTitle: effReward.title,
+            prizeDescription: effReward.description,
+            monetaryValue: rewardAmount,
+            rewardStatus: 'awarded',
+            deliveredAt: nowIso,
+          })
+        );
 
         if (adminNote) {
           activeStepPath = `leaderboardAdminNotes/${winnerId}`;
-          if (noteData && isValidFirestoreTimestamp(noteData.createdAt)) {
-            tx.update(noteRef, {
+          tx.set(
+            noteRef,
+            buildNormalizedAdminNotePayload({
               winnerId,
               monthKey,
               rank,
@@ -3020,25 +3063,8 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
               memberId: safeMemberId,
               adminNote,
               updatedBy: uid,
-              updatedAt: serverTimestamp(),
-            });
-          } else {
-            tx.set(
-              noteRef,
-              buildNormalizedAdminNotePayload(
-                {
-                  winnerId,
-                  monthKey,
-                  rank,
-                  userId: memberUid,
-                  memberId: safeMemberId,
-                  adminNote,
-                  updatedBy: uid,
-                },
-                noteData
-              )
-            );
-          }
+            })
+          );
         }
 
         if (!notifSnap.exists() && VALID_ID_REGEX.test(notifId)) {
@@ -3095,7 +3121,10 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     try {
       const winRef = doc(db, 'leaderboardWinners', winnerId);
       const noteRef = doc(db, 'leaderboardAdminNotes', winnerId);
-      const [winSnap, noteSnap] = await Promise.all([getDoc(winRef), getDoc(noteRef)]);
+      const [winSnap, noteSnap] = await Promise.all([
+        getDocFreshFromServer(winRef),
+        getDocFreshFromServer(noteRef),
+      ]);
 
       if (!winSnap.exists()) {
         throw new Error('Finalized winner record not found.');

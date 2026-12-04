@@ -335,5 +335,20 @@ export function runLeaderboardUnitTests() {
     getEndedDhakaMonthKeysToSettle(3, Date.parse('2026-12-01T00:00:00.000+06:00')),
     ['2026-11']
   );
-}
 
+  // 6. Verify normalized reward slots match exact Firestore rule keys & bounds
+  const normalizedFromDirty = normalizeRewardConfigs([
+    { rank: 1, prizeTitle: 'A'.repeat(250), prizeDescription: 'B'.repeat(700), monetaryValue: 99999999, enabled: true, extraLegacyKey: 'x' },
+  ]);
+  assert.equal(normalizedFromDirty.length, 10);
+  assert.deepEqual(Object.keys(normalizedFromDirty[0]).sort(), [
+    'enabled',
+    'monetaryValue',
+    'prizeDescription',
+    'prizeTitle',
+    'rank',
+  ]);
+  assert.equal(normalizedFromDirty[0].prizeTitle.length, 160);
+  assert.equal(normalizedFromDirty[0].prizeDescription.length, 500);
+  assert.equal(normalizedFromDirty[0].monetaryValue, 10000000);
+}

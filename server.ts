@@ -2345,18 +2345,38 @@ async function startServer() {
             const prizeTitle = slot && slot.enabled ? slot.prizeTitle : '';
             const prizeDescription = slot && slot.enabled ? slot.prizeDescription : '';
             const monetaryValue = slot && slot.enabled ? slot.monetaryValue : 0;
+            const winId = String(wDoc.data.winnerId);
+            const winUid = sanitizeFirestoreId(wDoc.data.userId, '');
+            if (!winUid) continue;
+            const validStatus =
+              wDoc.data.rewardStatus === 'pending' ||
+              wDoc.data.rewardStatus === 'approved' ||
+              wDoc.data.rewardStatus === 'awarded' ||
+              wDoc.data.rewardStatus === 'cancelled'
+                ? wDoc.data.rewardStatus
+                : 'pending';
             writes.push(
               buildReplaceUpdateWrite(
                 'leaderboardWinners',
-                String(wDoc.data.winnerId),
+                winId,
                 {
-                  ...wDoc.data,
-                  prizeTitle,
-                  prizeDescription,
-                  monetaryValue,
-                  createdAt: preserveTimestamp(wDoc.raw, 'createdAt'),
+                  winnerId: winId,
+                  monthKey,
+                  rank: Math.min(10, Math.max(1, Math.floor(r))),
+                  userId: winUid,
+                  displayName: String(wDoc.data.displayName || 'Member').trim().slice(0, 300) || 'Member',
+                  photoAssetId: sanitizeFirestoreId(wDoc.data.photoAssetId, ''),
+                  eligibleEarnings: Math.max(0.01, Number(wDoc.data.eligibleEarnings || 1)),
+                  approvedTaskCount: Math.max(1, Math.floor(Number(wDoc.data.approvedTaskCount || 1))),
+                  reachedAtMs: Math.max(0, Math.floor(Number(wDoc.data.reachedAtMs || 0))),
+                  prizeTitle: prizeTitle.trim().slice(0, 160),
+                  prizeDescription: prizeDescription.trim().slice(0, 500),
+                  monetaryValue: Math.min(10000000, Math.max(0, Math.round(Number(monetaryValue || 0)))),
+                  rewardStatus: validStatus,
+                  deliveredAt: String(wDoc.data.deliveredAt || '').trim().slice(0, 40),
                 },
-                wDoc.updateTime
+                wDoc.updateTime,
+                ['createdAt', 'updatedAt']
               )
             );
           }
@@ -2853,16 +2873,35 @@ async function startServer() {
               'monthlyMemberEarnings',
               entryId,
               {
-                ...existingEntry.data,
+                entryId,
+                monthKey,
+                userId: memberUid,
+                displayName:
+                  (updatedStat
+                    ? updatedStat.displayName
+                    : String(existingEntry.data.displayName || 'Member')
+                  )
+                    .trim()
+                    .slice(0, 300) || 'Member',
+                photoAssetId: sanitizeFirestoreId(
+                  updatedStat ? updatedStat.photoAssetId : existingEntry.data.photoAssetId,
+                  ''
+                ),
                 isEligibleMember: Boolean(updatedStat),
                 eligibleEarnings: updatedStat ? updatedStat.eligibleEarnings : 0,
                 approvedTaskCount: updatedStat ? updatedStat.approvedTaskCount : 0,
                 reachedAtMs: updatedStat ? updatedStat.reachedAtMs : 0,
-                lastTransactionId: updatedStat ? updatedStat.lastTransactionId : reversalTxId,
-                lastSubmissionId: updatedStat ? updatedStat.lastSubmissionId : refId,
-                createdAt: preserveTimestamp(existingEntry.raw, 'createdAt'),
+                lastTransactionId: sanitizeFirestoreId(
+                  updatedStat ? updatedStat.lastTransactionId : reversalTxId,
+                  reversalTxId
+                ),
+                lastSubmissionId: sanitizeFirestoreId(
+                  updatedStat ? updatedStat.lastSubmissionId : refId,
+                  ''
+                ),
               },
-              existingEntry.updateTime
+              existingEntry.updateTime,
+              ['createdAt', 'updatedAt']
             )
           );
         }
@@ -2881,12 +2920,19 @@ async function startServer() {
               'leaderboardPeriods',
               monthKey,
               {
-                ...existingPeriod.data,
+                monthKey,
+                status: 'finalized',
+                rewardsPublished: Boolean(existingPeriod.data.rewardsPublished ?? true),
+                announcementDate: String(existingPeriod.data.announcementDate || '').trim().slice(0, 40),
+                rewardNote: String(existingPeriod.data.rewardNote || '').trim().slice(0, 1000),
+                rewards,
+                finalizedAt: String(existingPeriod.data.finalizedAt || nowIso).trim().slice(0, 40),
+                finalizedBy: sanitizeFirestoreId(existingPeriod.data.finalizedBy, admin.uid),
                 winnerCount: computed.top10.length,
                 lastSyncedAt: nowIso,
-                createdAt: preserveTimestamp(existingPeriod.raw, 'createdAt'),
               },
-              existingPeriod.updateTime
+              existingPeriod.updateTime,
+              ['createdAt', 'updatedAt']
             )
           );
 
@@ -3102,32 +3148,33 @@ async function startServer() {
     // Write finalized period status
     if (existingPeriod) {
       writes.push(
-        buildMaskUpdateWrite(
+        buildReplaceUpdateWrite(
           'leaderboardPeriods',
           targetMonthKey,
           {
             monthKey: targetMonthKey,
             status: 'finalized',
             rewardsPublished: Boolean(existingPeriod.data.rewardsPublished ?? true),
-            announcementDate: String(existingPeriod.data.announcementDate || '').slice(0, 40),
-            rewardNote: String(existingPeriod.data.rewardNote || '').slice(0, 1000),
+            announcementDate: String(existingPeriod.data.announcementDate || '').trim().slice(0, 40),
+            rewardNote: String(existingPeriod.data.rewardNote || '').trim().slice(0, 1000),
             rewards,
             finalizedAt:
               existingPeriod.data.status === 'finalized' &&
               typeof existingPeriod.data.finalizedAt === 'string' &&
               existingPeriod.data.finalizedAt
-                ? existingPeriod.data.finalizedAt
+                ? existingPeriod.data.finalizedAt.trim().slice(0, 40)
                 : nowIso,
             finalizedBy:
               existingPeriod.data.status === 'finalized' &&
               typeof existingPeriod.data.finalizedBy === 'string' &&
               existingPeriod.data.finalizedBy
-                ? existingPeriod.data.finalizedBy
+                ? sanitizeFirestoreId(existingPeriod.data.finalizedBy, admin.uid)
                 : admin.uid,
             winnerCount: computed.top10.length,
             lastSyncedAt: nowIso,
           },
-          existingPeriod.updateTime
+          existingPeriod.updateTime,
+          ['createdAt', 'updatedAt']
         )
       );
     } else {
@@ -3182,11 +3229,12 @@ async function startServer() {
 
       if (prevWin) {
         writes.push(
-          buildMaskUpdateWrite(
+          buildReplaceUpdateWrite(
             'leaderboardWinners',
             winnerId,
             winPayload,
-            prevWin.updateTime
+            prevWin.updateTime,
+            ['createdAt', 'updatedAt']
           )
         );
       } else {
@@ -3206,18 +3254,19 @@ async function startServer() {
         memberId: row.memberId,
         adminNote:
           prevNote && prevNote.data.userId === row.userId
-            ? String(prevNote.data.adminNote || '')
+            ? String(prevNote.data.adminNote || '').trim().slice(0, 1000)
             : '',
         updatedBy: admin.uid,
       };
 
       if (prevNote) {
         writes.push(
-          buildMaskUpdateWrite(
+          buildReplaceUpdateWrite(
             'leaderboardAdminNotes',
             winnerId,
             notePayload,
-            prevNote.updateTime
+            prevNote.updateTime,
+            ['createdAt', 'updatedAt']
           )
         );
       } else {
@@ -3663,14 +3712,27 @@ async function startServer() {
           if (existingTxDoc || currentStatus === 'awarded') {
             if (currentStatus !== 'awarded') {
               txWrites.push(
-                buildMaskUpdateWrite(
+                buildReplaceUpdateWrite(
                   'leaderboardWinners',
                   winnerId,
                   {
+                    winnerId,
+                    monthKey,
+                    rank,
+                    userId: memberUid,
+                    displayName: String(winnerDoc.data.displayName || 'Member').trim().slice(0, 300) || 'Member',
+                    photoAssetId: sanitizeFirestoreId(winnerDoc.data.photoAssetId, ''),
+                    eligibleEarnings: Math.max(0.01, Number(winnerDoc.data.eligibleEarnings || 1)),
+                    approvedTaskCount: Math.max(1, Math.floor(Number(winnerDoc.data.approvedTaskCount || 1))),
+                    reachedAtMs: Math.max(0, Math.floor(Number(winnerDoc.data.reachedAtMs || 0))),
+                    prizeTitle: String(winnerDoc.data.prizeTitle || effReward.title).trim().slice(0, 160),
+                    prizeDescription: String(winnerDoc.data.prizeDescription || effReward.description).trim().slice(0, 500),
+                    monetaryValue: rewardAmount,
                     rewardStatus: 'awarded',
-                    deliveredAt: String(winnerDoc.data.deliveredAt || nowIso),
+                    deliveredAt: String(winnerDoc.data.deliveredAt || nowIso).trim().slice(0, 40),
                   },
-                  winnerDoc.updateTime
+                  winnerDoc.updateTime,
+                  ['createdAt', 'updatedAt']
                 )
               );
             }
@@ -3771,17 +3833,27 @@ async function startServer() {
           );
 
           txWrites.push(
-            buildMaskUpdateWrite(
+            buildReplaceUpdateWrite(
               'leaderboardWinners',
               winnerId,
               {
+                winnerId,
+                monthKey,
+                rank,
+                userId: memberUid,
+                displayName: String(winnerDoc.data.displayName || 'Member').trim().slice(0, 300) || 'Member',
+                photoAssetId: sanitizeFirestoreId(winnerDoc.data.photoAssetId, ''),
+                eligibleEarnings: Math.max(0.01, Number(winnerDoc.data.eligibleEarnings || 1)),
+                approvedTaskCount: Math.max(1, Math.floor(Number(winnerDoc.data.approvedTaskCount || 1))),
+                reachedAtMs: Math.max(0, Math.floor(Number(winnerDoc.data.reachedAtMs || 0))),
+                prizeTitle: effReward.title.trim().slice(0, 160),
+                prizeDescription: effReward.description.trim().slice(0, 500),
+                monetaryValue: rewardAmount,
                 rewardStatus: 'awarded',
                 deliveredAt: nowIso,
-                monetaryValue: rewardAmount,
-                prizeTitle: effReward.title,
-                prizeDescription: effReward.description,
               },
-              winnerDoc.updateTime
+              winnerDoc.updateTime,
+              ['createdAt', 'updatedAt']
             )
           );
 
@@ -3797,7 +3869,13 @@ async function startServer() {
             };
             if (noteDoc) {
               txWrites.push(
-                buildMaskUpdateWrite('leaderboardAdminNotes', winnerId, notePayload, noteDoc.updateTime)
+                buildReplaceUpdateWrite(
+                  'leaderboardAdminNotes',
+                  winnerId,
+                  notePayload,
+                  noteDoc.updateTime,
+                  ['createdAt', 'updatedAt']
+                )
               );
             } else {
               txWrites.push(
@@ -3901,21 +3979,34 @@ async function startServer() {
               : rawDeliveredAt;
 
           const writes: RestWriteOperation[] = [
-            buildMaskUpdateWrite(
+            buildReplaceUpdateWrite(
               'leaderboardWinners',
               winnerId,
               {
+                winnerId,
+                monthKey: String(winnerDoc.data.monthKey),
+                rank: Math.min(10, Math.max(1, Math.floor(Number(winnerDoc.data.rank)))),
+                userId: sanitizeFirestoreId(winnerDoc.data.userId, String(winnerDoc.data.userId)),
+                displayName: String(winnerDoc.data.displayName || 'Member').trim().slice(0, 300) || 'Member',
+                photoAssetId: sanitizeFirestoreId(winnerDoc.data.photoAssetId, ''),
+                eligibleEarnings: Math.max(0.01, Number(winnerDoc.data.eligibleEarnings || 1)),
+                approvedTaskCount: Math.max(1, Math.floor(Number(winnerDoc.data.approvedTaskCount || 1))),
+                reachedAtMs: Math.max(0, Math.floor(Number(winnerDoc.data.reachedAtMs || 0))),
+                prizeTitle: String(winnerDoc.data.prizeTitle || '').trim().slice(0, 160),
+                prizeDescription: String(winnerDoc.data.prizeDescription || '').trim().slice(0, 500),
+                monetaryValue: Math.min(10000000, Math.max(0, Math.round(Number(winnerDoc.data.monetaryValue || 0)))),
                 rewardStatus,
                 deliveredAt,
               },
-              winnerDoc.updateTime
+              winnerDoc.updateTime,
+              ['createdAt', 'updatedAt']
             ),
           ];
 
           const notePayload = {
             winnerId,
             monthKey: String(winnerDoc.data.monthKey),
-            rank: Number(winnerDoc.data.rank),
+            rank: Math.min(10, Math.max(1, Math.floor(Number(winnerDoc.data.rank)))),
             userId: String(winnerDoc.data.userId),
             memberId: memberCode,
             adminNote,
@@ -3924,11 +4015,12 @@ async function startServer() {
 
           if (noteDoc) {
             writes.push(
-              buildMaskUpdateWrite(
+              buildReplaceUpdateWrite(
                 'leaderboardAdminNotes',
                 winnerId,
                 notePayload,
-                noteDoc.updateTime
+                noteDoc.updateTime,
+                ['createdAt', 'updatedAt']
               )
             );
           } else {
