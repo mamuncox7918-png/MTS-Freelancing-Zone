@@ -1357,6 +1357,10 @@ service cloud.firestore {
             (
               !('lastCreditedSubmissionId' in incoming()) ||
               (
+                ('lastCreditedSubmissionId' in existing()) &&
+                incoming().lastCreditedSubmissionId == existing().lastCreditedSubmissionId
+              ) ||
+              (
                 !isValidSpinRecordId(incoming().lastCreditedSubmissionId) &&
                 (request.auth.uid != userId || !isValidWinnerDocId(incoming().lastCreditedSubmissionId) || isBootstrappedAdmin())
               )
@@ -1512,7 +1516,7 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && resource.data.userId == request.auth.uid)
       );
-      allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow list: if isBootstrappedAdmin() || isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(withdrawalId) && isValidWithdrawalRequest(incoming()) &&
         incoming().withdrawalId == withdrawalId &&
         incoming().userId == request.auth.uid &&

@@ -152,6 +152,7 @@ export function AdminPanel({
   } | null>(null);
   const [wdrPaymentRef, setWdrPaymentRef] = useState('');
   const [wdrAdminNote, setWdrAdminNote] = useState('');
+  const [wdrModalError, setWdrModalError] = useState<string | null>(null);
 
   const hasInspectedMember = Boolean(inspectedMember);
   const needsTasks = activeTab === 'overview' || activeTab === 'tasks';
@@ -799,10 +800,13 @@ export function AdminPanel({
     e.preventDefault();
     if (!actionWithdrawal) return;
     setBanner(null);
+    setWdrModalError(null);
 
     const { item, mode } = actionWithdrawal;
     if (mode === 'rejected' && wdrAdminNote.trim().length < 3) {
-      setBanner({ type: 'error', text: 'Enter a rejection reason for the full refund ledger.' });
+      const msg = 'Enter a rejection reason (at least 3 characters) for the full refund ledger.';
+      setWdrModalError(msg);
+      setBanner({ type: 'error', text: msg });
       return;
     }
 
@@ -819,6 +823,7 @@ export function AdminPanel({
       setActionWithdrawal(null);
       setWdrPaymentRef('');
       setWdrAdminNote('');
+      setWdrModalError(null);
       setBanner({
         type: 'success',
         text:
@@ -831,9 +836,11 @@ export function AdminPanel({
               )} refunded to member wallet.`,
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Withdrawal processing failed.';
+      setWdrModalError(msg);
       setBanner({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Withdrawal processing failed.',
+        text: msg,
       });
     } finally {
       setBusyId(null);
@@ -989,7 +996,7 @@ export function AdminPanel({
       {banner && (
         <div
           role="status"
-          className={`fixed top-14 left-4 right-4 z-50 max-w-lg mx-auto p-3.5 rounded-2xl border shadow-2xl backdrop-blur-md flex items-start justify-between gap-3 text-xs sm:text-sm ${
+          className={`fixed top-14 left-4 right-4 z-[70] max-w-lg mx-auto p-3.5 rounded-2xl border shadow-2xl backdrop-blur-md flex items-start justify-between gap-3 text-xs sm:text-sm ${
             banner.type === 'success'
               ? 'bg-[#072922]/95 border-emerald-400/40 text-emerald-100'
               : 'bg-[#2A0B14]/95 border-rose-400/40 text-rose-100'
@@ -2362,6 +2369,7 @@ export function AdminPanel({
                             setActionWithdrawal({ item: w, mode: 'paid' });
                             setWdrPaymentRef('');
                             setWdrAdminNote('');
+                            setWdrModalError(null);
                           }}
                           className="min-h-[42px] px-4 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-semibold"
                         >
@@ -2373,6 +2381,7 @@ export function AdminPanel({
                             setActionWithdrawal({ item: w, mode: 'rejected' });
                             setWdrPaymentRef('');
                             setWdrAdminNote('');
+                            setWdrModalError(null);
                           }}
                           className="min-h-[42px] px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-xs font-semibold"
                         >
@@ -2653,24 +2662,38 @@ export function AdminPanel({
                 />
               </div>
 
+              {wdrModalError && (
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/40 text-xs text-rose-200 leading-relaxed">
+                  {wdrModalError}
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setActionWithdrawal(null)}
-                  className="min-h-[44px] rounded-xl bg-white/8 text-sm text-white"
+                  disabled={busyId === actionWithdrawal.item.withdrawalId}
+                  onClick={() => {
+                    setActionWithdrawal(null);
+                    setWdrModalError(null);
+                  }}
+                  className="min-h-[44px] rounded-xl bg-white/8 disabled:opacity-50 text-sm text-white"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={busyId === actionWithdrawal.item.withdrawalId}
-                  className={`min-h-[44px] rounded-xl text-sm font-semibold text-slate-950 ${
+                  className={`min-h-[44px] rounded-xl text-sm font-semibold text-slate-950 disabled:opacity-60 ${
                     actionWithdrawal.mode === 'paid'
                       ? 'bg-teal-500 hover:bg-teal-400'
                       : 'bg-rose-500 hover:bg-rose-400'
                   }`}
                 >
-                  {actionWithdrawal.mode === 'paid' ? 'Confirm Paid' : 'Reject & Refund'}
+                  {busyId === actionWithdrawal.item.withdrawalId
+                    ? 'Processing...'
+                    : actionWithdrawal.mode === 'paid'
+                    ? 'Confirm Paid'
+                    : 'Reject & Refund'}
                 </button>
               </div>
             </form>

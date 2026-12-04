@@ -11,6 +11,7 @@ import {
   type VerifiedAuthUser,
   buildCreateWrite,
   buildDeleteWrite,
+  buildMaskUpdateWrite,
   buildReplaceUpdateWrite,
   commitSingleOrBatchWrites,
   firebaseConfig,
@@ -639,16 +640,17 @@ async function startServer() {
           );
         }
 
+        const nextAvail = Math.round((availableBalance - grossAmount) * 100) / 100;
+        const nextReserved = Math.round((reservedWithdrawals + grossAmount) * 100) / 100;
+
         const writes = [
-          buildReplaceUpdateWrite(
+          buildMaskUpdateWrite(
             'wallets',
             user.uid,
             {
-              ...wallet.data,
-              availableBalance: availableBalance - grossAmount,
-              reservedWithdrawals: reservedWithdrawals + grossAmount,
+              availableBalance: nextAvail,
+              reservedWithdrawals: nextReserved,
               lastWithdrawalId: withdrawalId,
-              createdAt: preserveTimestamp(wallet.raw, 'createdAt'),
             },
             wallet.updateTime
           ),
@@ -1114,15 +1116,13 @@ async function startServer() {
               const prevAvail = Number(memberWallet.data.availableBalance || 0);
               const prevWalletEarnings = Number(memberWallet.data.totalEarnings || 0);
               writes.push(
-                buildReplaceUpdateWrite(
+                buildMaskUpdateWrite(
                   'wallets',
                   memberUid,
                   {
-                    ...memberWallet.data,
-                    availableBalance: prevAvail + rewardAmount,
-                    totalEarnings: prevWalletEarnings + rewardAmount,
+                    availableBalance: Math.round((prevAvail + rewardAmount) * 100) / 100,
+                    totalEarnings: Math.round((prevWalletEarnings + rewardAmount) * 100) / 100,
                     lastCreditedSubmissionId: submissionId,
-                    createdAt: preserveTimestamp(memberWallet.raw, 'createdAt'),
                   },
                   memberWallet.updateTime
                 )
@@ -1153,15 +1153,13 @@ async function startServer() {
               const prevCompleted = Number(memberProfile.data.completedTasksCount || 0);
               const prevUserEarnings = Number(memberProfile.data.totalEarnings || 0);
               writes.push(
-                buildReplaceUpdateWrite(
+                buildMaskUpdateWrite(
                   'users',
                   memberUid,
                   {
-                    ...memberProfile.data,
                     pendingSubmissionsCount: Math.max(0, prevPending - 1),
                     completedTasksCount: prevCompleted + 1,
-                    totalEarnings: prevUserEarnings + rewardAmount,
-                    createdAt: preserveTimestamp(memberProfile.raw, 'createdAt'),
+                    totalEarnings: Math.round((prevUserEarnings + rewardAmount) * 100) / 100,
                   },
                   memberProfile.updateTime
                 )
@@ -1368,18 +1366,16 @@ async function startServer() {
 
           const txLedgerId = generateDocId('tx');
 
-          const writes = [
-            buildReplaceUpdateWrite(
+          const writes: RestWriteOperation[] = [
+            buildMaskUpdateWrite(
               'withdrawals',
               withdrawalId,
               {
-                ...withdrawal.data,
                 status: decision,
                 paymentReference: decision === 'paid' ? paymentReference : '',
                 adminNote,
                 processedBy: admin.uid,
                 processedAt: nowIso,
-                createdAt: preserveTimestamp(withdrawal.raw, 'createdAt'),
               },
               withdrawal.updateTime
             ),
@@ -1388,15 +1384,16 @@ async function startServer() {
           if (decision === 'paid') {
             // Gross amount was ALREADY reserved when the request was submitted; never charge fee or balance twice!
             writes.push(
-              buildReplaceUpdateWrite(
+              buildMaskUpdateWrite(
                 'wallets',
                 memberUid,
                 {
-                  ...wallet.data,
-                  reservedWithdrawals: Math.max(0, prevReserved - grossAmount),
-                  totalWithdrawals: prevTotalWithdrawals + grossAmount,
-                  totalWithdrawalFees: prevTotalFees + feeAmount,
-                  createdAt: preserveTimestamp(wallet.raw, 'createdAt'),
+                  reservedWithdrawals: Math.max(
+                    0,
+                    Math.round((prevReserved - grossAmount) * 100) / 100
+                  ),
+                  totalWithdrawals: Math.round((prevTotalWithdrawals + grossAmount) * 100) / 100,
+                  totalWithdrawalFees: Math.round((prevTotalFees + feeAmount) * 100) / 100,
                 },
                 wallet.updateTime
               ),
@@ -1412,7 +1409,7 @@ async function startServer() {
                   feeAmount,
                   netAmount,
                   direction: 'settlement',
-                  description: `${payoutMethod} payout completed (${txCode})${paymentReference ? ` · Ref ${paymentReference}` : ''} · Sent ৳${netAmount} (Fee ৳${feeAmount})`,
+                  description: `${payoutMethod} payout completed (${txCode})${paymentReference ? ` · Ref ${paymentReference}` : ''} · Sent ৳${netAmount} (Fee ৳${feeAmount})`.slice(0, 900),
                   referenceId: withdrawalId,
                 },
                 ['createdAt']
@@ -1421,14 +1418,15 @@ async function startServer() {
           } else {
             // Consistent Refund Policy: Full 100% gross amount (including the 5 BDT fee) is refunded to availableBalance
             writes.push(
-              buildReplaceUpdateWrite(
+              buildMaskUpdateWrite(
                 'wallets',
                 memberUid,
                 {
-                  ...wallet.data,
-                  availableBalance: prevAvail + grossAmount,
-                  reservedWithdrawals: Math.max(0, prevReserved - grossAmount),
-                  createdAt: preserveTimestamp(wallet.raw, 'createdAt'),
+                  availableBalance: Math.round((prevAvail + grossAmount) * 100) / 100,
+                  reservedWithdrawals: Math.max(
+                    0,
+                    Math.round((prevReserved - grossAmount) * 100) / 100
+                  ),
                 },
                 wallet.updateTime
               ),
@@ -1444,7 +1442,7 @@ async function startServer() {
                   feeAmount: 0,
                   netAmount: grossAmount,
                   direction: 'credit',
-                  description: `Full refund for rejected ${payoutMethod} withdrawal (${txCode}): ৳${grossAmount} restored (${adminNote})`,
+                  description: `Full refund for rejected ${payoutMethod} withdrawal (${txCode}): ৳${grossAmount} restored (${adminNote})`.slice(0, 900),
                   referenceId: withdrawalId,
                 },
                 ['createdAt']
@@ -2022,15 +2020,13 @@ async function startServer() {
               const prevAvail = Number(memberWallet.data.availableBalance || 0);
               const prevWalletEarnings = Number(memberWallet.data.totalEarnings || 0);
               writes.push(
-                buildReplaceUpdateWrite(
+                buildMaskUpdateWrite(
                   'wallets',
                   memberUid,
                   {
-                    ...memberWallet.data,
-                    availableBalance: prevAvail + finalApprovedAmount,
-                    totalEarnings: prevWalletEarnings + finalApprovedAmount,
+                    availableBalance: Math.round((prevAvail + finalApprovedAmount) * 100) / 100,
+                    totalEarnings: Math.round((prevWalletEarnings + finalApprovedAmount) * 100) / 100,
                     lastCreditedSubmissionId: customTaskId,
-                    createdAt: preserveTimestamp(memberWallet.raw, 'createdAt'),
                   },
                   memberWallet.updateTime
                 )
@@ -2060,14 +2056,12 @@ async function startServer() {
               const prevCompleted = Number(memberProfile.data.completedTasksCount || 0);
               const prevUserEarnings = Number(memberProfile.data.totalEarnings || 0);
               writes.push(
-                buildReplaceUpdateWrite(
+                buildMaskUpdateWrite(
                   'users',
                   memberUid,
                   {
-                    ...memberProfile.data,
                     completedTasksCount: prevCompleted + 1,
-                    totalEarnings: prevUserEarnings + finalApprovedAmount,
-                    createdAt: preserveTimestamp(memberProfile.raw, 'createdAt'),
+                    totalEarnings: Math.round((prevUserEarnings + finalApprovedAmount) * 100) / 100,
                   },
                   memberProfile.updateTime
                 )
@@ -2991,7 +2985,12 @@ async function startServer() {
     admin: VerifiedAuthUser,
     txDocs: Array<{ data: WalletTransaction }>,
     userDocs: Array<{ data: UserProfile }>
-  ): Promise<{ winnerCount: number; creditedCount: number; totalCreditedBdt: number }> {
+  ): Promise<{
+    winnerCount: number;
+    creditedCount: number;
+    totalCreditedBdt: number;
+    failedWinners: Array<{ rank: number; winnerId: string; userId: string; error: string }>;
+  }> {
     const [existingPeriod, existingMonthEntries, existingWinners, existingNotes] =
       await Promise.all([
         getDocRest('leaderboardPeriods', targetMonthKey, admin.idToken),
@@ -3241,189 +3240,32 @@ async function startServer() {
     await commitSingleOrBatchWrites(admin.idToken, writes);
 
     // Atomically credit each Top 10 winner's wallet once (duplicate-proof via deterministic tx_lb_{monthKey}_{userId})
-    let creditedCount = 0;
-    let totalCreditedBdt = 0;
+    const creditOut = await creditFinalizedWinnersListServer(
+      targetMonthKey,
+      admin.idToken,
+      computed.top10.map((row) => ({
+        winnerId: buildWinnerDocId(targetMonthKey, row.rank),
+        rank: row.rank,
+        userId: row.userId,
+        memberId: row.memberId,
+      })),
+      rewards,
+      nowIso
+    );
 
-    for (const row of computed.top10) {
-      const winnerId = buildWinnerDocId(targetMonthKey, row.rank);
-      const effReward = getEffectiveBest10RankReward(row.rank, rewards);
-      if (effReward.amount <= 0) continue;
-
-      const rewardTxId = buildLeaderboardRewardTxId(targetMonthKey, row.userId);
-      if (!VALID_ID_REGEX.test(rewardTxId) || rewardTxId.length > 128) continue;
-
-      const notifId = `notif_lb_${targetMonthKey}_${row.userId}`.slice(0, 128);
-
-      const didCredit = await runAtomicTransaction(admin.idToken, async (tx) => {
-        const [txDoc, winDoc, walletDoc, userDoc, notifDoc] = await Promise.all([
-          tx.get('transactions', rewardTxId),
-          tx.get('leaderboardWinners', winnerId),
-          tx.get('wallets', row.userId),
-          tx.get('users', row.userId),
-          tx.get('notifications', notifId),
-        ]);
-
-        const txWrites: RestWriteOperation[] = [];
-
-        if (txDoc) {
-          if (winDoc && winDoc.data.rewardStatus !== 'awarded') {
-            txWrites.push(
-              buildReplaceUpdateWrite(
-                'leaderboardWinners',
-                winnerId,
-                {
-                  ...winDoc.data,
-                  rewardStatus: 'awarded',
-                  deliveredAt: String(winDoc.data.deliveredAt || nowIso),
-                  createdAt: preserveTimestamp(winDoc.raw, 'createdAt'),
-                },
-                winDoc.updateTime
-              )
-            );
-          }
-          return { writes: txWrites, result: false };
-        }
-
-        if (winDoc) {
-          const st = String(winDoc.data.rewardStatus || '');
-          if (st === 'cancelled' || st === 'awarded') {
-            return { writes: [], result: false };
-          }
-        }
-
-        const safeMemberId = sanitizeMemberCode(
-          userDoc ? userDoc.data.memberId : row.memberId
-        );
-
-        if (walletDoc) {
-          txWrites.push(
-            buildReplaceUpdateWrite(
-              'wallets',
-              row.userId,
-              {
-                ...walletDoc.data,
-                availableBalance: Number(walletDoc.data.availableBalance || 0) + effReward.amount,
-                totalEarnings: Number(walletDoc.data.totalEarnings || 0) + effReward.amount,
-                lastCreditedSubmissionId: winnerId,
-                createdAt: preserveTimestamp(walletDoc.raw, 'createdAt'),
-              },
-              walletDoc.updateTime
-            )
-          );
-        } else {
-          txWrites.push(
-            buildCreateWrite(
-              'wallets',
-              row.userId,
-              {
-                userId: row.userId,
-                memberId: safeMemberId,
-                availableBalance: effReward.amount,
-                totalEarnings: effReward.amount,
-                totalWithdrawals: 0,
-                totalWithdrawalFees: 0,
-                reservedWithdrawals: 0,
-                lastWithdrawalId: '',
-                lastCreditedSubmissionId: winnerId,
-              },
-              ['createdAt', 'updatedAt']
-            )
-          );
-        }
-
-        if (userDoc) {
-          txWrites.push(
-            buildReplaceUpdateWrite(
-              'users',
-              row.userId,
-              {
-                ...userDoc.data,
-                totalEarnings: Number(userDoc.data.totalEarnings || 0) + effReward.amount,
-                createdAt: preserveTimestamp(userDoc.raw, 'createdAt'),
-              },
-              userDoc.updateTime
-            )
-          );
-        }
-
-        txWrites.push(
-          buildCreateWrite(
-            'transactions',
-            rewardTxId,
-            {
-              transactionId: rewardTxId,
-              userId: row.userId,
-              memberId: safeMemberId,
-              type: 'leaderboard_reward',
-              amount: effReward.amount,
-              feeAmount: 0,
-              netAmount: effReward.amount,
-              direction: 'credit',
-              description: `${bounds.monthLabel} Best 10 Rank #${row.rank} Reward Credited (৳${effReward.amount})`.slice(
-                0,
-                240
-              ),
-              referenceId: winnerId,
-              taskCode: targetMonthKey,
-              taskName: `${bounds.monthLabel} Best 10 #${row.rank}`,
-              submissionId: winnerId,
-              approvedAt: nowIso,
-            },
-            ['createdAt']
-          )
-        );
-
-        if (winDoc) {
-          txWrites.push(
-            buildReplaceUpdateWrite(
-              'leaderboardWinners',
-              winnerId,
-              {
-                ...winDoc.data,
-                rewardStatus: 'awarded',
-                deliveredAt: nowIso,
-                monetaryValue: effReward.amount,
-                prizeTitle: effReward.title,
-                prizeDescription: effReward.description,
-                createdAt: preserveTimestamp(winDoc.raw, 'createdAt'),
-              },
-              winDoc.updateTime
-            )
-          );
-        }
-
-        if (!notifDoc && VALID_ID_REGEX.test(notifId)) {
-          txWrites.push(
-            buildCreateWrite(
-              'notifications',
-              notifId,
-              {
-                notificationId: notifId,
-                userId: row.userId,
-                type: 'leaderboard_reward',
-                title: `Best 10 Rank #${row.rank} Reward Credited!`,
-                message: `Congratulations! You finished Rank #${row.rank} in ${bounds.monthLabel} Best 10 and ৳${effReward.amount} has been automatically added to your wallet.`,
-                referenceId: winnerId,
-                isRead: false,
-              },
-              ['createdAt', 'updatedAt']
-            )
-          );
-        }
-
-        return { writes: txWrites, result: true };
-      });
-
-      if (didCredit) {
-        creditedCount += 1;
-        totalCreditedBdt += effReward.amount;
-      }
+    if (creditOut.creditedCount === 0 && creditOut.failedWinners.length > 0) {
+      const sample = creditOut.failedWinners
+        .slice(0, 3)
+        .map((f) => `Rank #${f.rank}: ${f.error}`)
+        .join(' | ');
+      throw new HttpError(403, `Winner wallet crediting failed: ${sample}`);
     }
 
     return {
       winnerCount: computed.top10.length,
-      creditedCount,
-      totalCreditedBdt,
+      creditedCount: creditOut.creditedCount,
+      totalCreditedBdt: creditOut.totalCreditedBdt,
+      failedWinners: creditOut.failedWinners,
     };
   }
 
@@ -3483,194 +3325,209 @@ async function startServer() {
     }>,
     rewards: LeaderboardRankRewardConfig[],
     nowIso: string
-  ): Promise<{ creditedCount: number; totalCreditedBdt: number }> {
+  ): Promise<{
+    creditedCount: number;
+    totalCreditedBdt: number;
+    failedWinners: Array<{ rank: number; winnerId: string; userId: string; error: string }>;
+  }> {
     const bounds = getDhakaMonthBounds(targetMonthKey);
+    const eligible = [...winnersToCredit]
+      .sort((a, b) => a.rank - b.rank)
+      .filter((row) => {
+        if (!row.winnerId || !VALID_ID_REGEX.test(row.winnerId)) return false;
+        if (row.rewardStatus === 'cancelled' || row.rewardStatus === 'awarded') return false;
+        const rewardTxId = buildLeaderboardRewardTxId(targetMonthKey, row.userId);
+        return VALID_ID_REGEX.test(rewardTxId) && rewardTxId.length <= 128;
+      });
+
     let creditedCount = 0;
     let totalCreditedBdt = 0;
+    const failedWinners: Array<{ rank: number; winnerId: string; userId: string; error: string }> = [];
 
-    for (const row of winnersToCredit) {
+    const creditSingleWinner = async (row: (typeof eligible)[number]) => {
       const winnerId = row.winnerId;
-      if (!winnerId || !VALID_ID_REGEX.test(winnerId)) continue;
-      if (row.rewardStatus === 'cancelled' || row.rewardStatus === 'awarded') continue;
-
       const effReward = getEffectiveBest10RankReward(row.rank, rewards);
       const storedAmt = Number(row.monetaryValue || 0);
       const rewardAmount =
         storedAmt > 0 ? Math.round(storedAmt) : Math.round(effReward.amount);
-      if (rewardAmount <= 0) continue;
+      if (rewardAmount <= 0) return;
 
       const rewardTxId = buildLeaderboardRewardTxId(targetMonthKey, row.userId);
-      if (!VALID_ID_REGEX.test(rewardTxId) || rewardTxId.length > 128) continue;
-
       const notifId = `notif_lb_${targetMonthKey}_${row.userId}`.slice(0, 128);
 
-      const didCredit = await runAtomicTransaction(adminIdToken, async (tx) => {
-        const [txDoc, winDoc, walletDoc, userDoc, notifDoc] = await Promise.all([
-          tx.get('transactions', rewardTxId),
-          tx.get('leaderboardWinners', winnerId),
-          tx.get('wallets', row.userId),
-          tx.get('users', row.userId),
-          tx.get('notifications', notifId),
-        ]);
+      try {
+        const didCredit = await runAtomicTransaction(adminIdToken, async (tx) => {
+          const [txDoc, winDoc, walletDoc, userDoc, notifDoc] = await Promise.all([
+            tx.get('transactions', rewardTxId),
+            tx.get('leaderboardWinners', winnerId),
+            tx.get('wallets', row.userId),
+            tx.get('users', row.userId),
+            tx.get('notifications', notifId),
+          ]);
 
-        const txWrites: RestWriteOperation[] = [];
+          const txWrites: RestWriteOperation[] = [];
 
-        if (txDoc) {
-          if (winDoc && winDoc.data.rewardStatus !== 'awarded') {
+          if (txDoc) {
+            if (winDoc && winDoc.data.rewardStatus !== 'awarded') {
+              txWrites.push(
+                buildMaskUpdateWrite(
+                  'leaderboardWinners',
+                  winnerId,
+                  {
+                    rewardStatus: 'awarded',
+                    deliveredAt: String(winDoc.data.deliveredAt || nowIso),
+                  },
+                  winDoc.updateTime
+                )
+              );
+            }
+            return { writes: txWrites, result: false };
+          }
+
+          if (winDoc) {
+            const st = String(winDoc.data.rewardStatus || '');
+            if (st === 'cancelled' || st === 'awarded') {
+              return { writes: [], result: false };
+            }
+          }
+
+          const safeMemberId = sanitizeMemberCode(
+            userDoc ? userDoc.data.memberId : row.memberId
+          );
+
+          if (walletDoc) {
             txWrites.push(
-              buildReplaceUpdateWrite(
+              buildMaskUpdateWrite(
+                'wallets',
+                row.userId,
+                {
+                  availableBalance: Number(walletDoc.data.availableBalance || 0) + rewardAmount,
+                  totalEarnings: Number(walletDoc.data.totalEarnings || 0) + rewardAmount,
+                  lastCreditedSubmissionId: winnerId,
+                },
+                walletDoc.updateTime
+              )
+            );
+          } else {
+            txWrites.push(
+              buildCreateWrite(
+                'wallets',
+                row.userId,
+                {
+                  userId: row.userId,
+                  memberId: safeMemberId,
+                  availableBalance: rewardAmount,
+                  totalEarnings: rewardAmount,
+                  totalWithdrawals: 0,
+                  totalWithdrawalFees: 0,
+                  reservedWithdrawals: 0,
+                  lastWithdrawalId: '',
+                  lastCreditedSubmissionId: winnerId,
+                },
+                ['createdAt', 'updatedAt']
+              )
+            );
+          }
+
+          if (userDoc) {
+            txWrites.push(
+              buildMaskUpdateWrite(
+                'users',
+                row.userId,
+                {
+                  totalEarnings: Number(userDoc.data.totalEarnings || 0) + rewardAmount,
+                },
+                userDoc.updateTime
+              )
+            );
+          }
+
+          txWrites.push(
+            buildCreateWrite(
+              'transactions',
+              rewardTxId,
+              {
+                transactionId: rewardTxId,
+                userId: row.userId,
+                memberId: safeMemberId,
+                type: 'leaderboard_reward',
+                amount: rewardAmount,
+                feeAmount: 0,
+                netAmount: rewardAmount,
+                direction: 'credit',
+                description: `${bounds.monthLabel} Best 10 Rank #${row.rank} Reward Credited (৳${rewardAmount})`.slice(
+                  0,
+                  240
+                ),
+                referenceId: winnerId,
+                taskCode: targetMonthKey,
+                taskName: `${bounds.monthLabel} Best 10 #${row.rank}`,
+                submissionId: winnerId,
+                approvedAt: nowIso,
+              },
+              ['createdAt']
+            )
+          );
+
+          if (winDoc) {
+            txWrites.push(
+              buildMaskUpdateWrite(
                 'leaderboardWinners',
                 winnerId,
                 {
-                  ...winDoc.data,
                   rewardStatus: 'awarded',
-                  deliveredAt: String(winDoc.data.deliveredAt || nowIso),
-                  createdAt: preserveTimestamp(winDoc.raw, 'createdAt'),
+                  deliveredAt: nowIso,
+                  monetaryValue: rewardAmount,
+                  prizeTitle: effReward.title,
+                  prizeDescription: effReward.description,
                 },
                 winDoc.updateTime
               )
             );
           }
-          return { writes: txWrites, result: false };
-        }
 
-        if (winDoc) {
-          const st = String(winDoc.data.rewardStatus || '');
-          if (st === 'cancelled' || st === 'awarded') {
-            return { writes: [], result: false };
+          if (!notifDoc && VALID_ID_REGEX.test(notifId)) {
+            txWrites.push(
+              buildCreateWrite(
+                'notifications',
+                notifId,
+                {
+                  notificationId: notifId,
+                  userId: row.userId,
+                  type: 'leaderboard_reward',
+                  title: `Best 10 Rank #${row.rank} Reward Credited!`,
+                  message: `Congratulations! You finished Rank #${row.rank} in ${bounds.monthLabel} Best 10 and ৳${rewardAmount} has been automatically added to your wallet.`,
+                  referenceId: winnerId,
+                  isRead: false,
+                },
+                ['createdAt', 'updatedAt']
+              )
+            );
           }
+
+          return { writes: txWrites, result: true };
+        });
+
+        if (didCredit) {
+          creditedCount += 1;
+          totalCreditedBdt += rewardAmount;
         }
-
-        const safeMemberId = sanitizeMemberCode(
-          userDoc ? userDoc.data.memberId : row.memberId
-        );
-
-        if (walletDoc) {
-          txWrites.push(
-            buildReplaceUpdateWrite(
-              'wallets',
-              row.userId,
-              {
-                ...walletDoc.data,
-                availableBalance: Number(walletDoc.data.availableBalance || 0) + rewardAmount,
-                totalEarnings: Number(walletDoc.data.totalEarnings || 0) + rewardAmount,
-                lastCreditedSubmissionId: winnerId,
-                createdAt: preserveTimestamp(walletDoc.raw, 'createdAt'),
-              },
-              walletDoc.updateTime
-            )
-          );
-        } else {
-          txWrites.push(
-            buildCreateWrite(
-              'wallets',
-              row.userId,
-              {
-                userId: row.userId,
-                memberId: safeMemberId,
-                availableBalance: rewardAmount,
-                totalEarnings: rewardAmount,
-                totalWithdrawals: 0,
-                totalWithdrawalFees: 0,
-                reservedWithdrawals: 0,
-                lastWithdrawalId: '',
-                lastCreditedSubmissionId: winnerId,
-              },
-              ['createdAt', 'updatedAt']
-            )
-          );
-        }
-
-        if (userDoc) {
-          txWrites.push(
-            buildReplaceUpdateWrite(
-              'users',
-              row.userId,
-              {
-                ...userDoc.data,
-                totalEarnings: Number(userDoc.data.totalEarnings || 0) + rewardAmount,
-                createdAt: preserveTimestamp(userDoc.raw, 'createdAt'),
-              },
-              userDoc.updateTime
-            )
-          );
-        }
-
-        txWrites.push(
-          buildCreateWrite(
-            'transactions',
-            rewardTxId,
-            {
-              transactionId: rewardTxId,
-              userId: row.userId,
-              memberId: safeMemberId,
-              type: 'leaderboard_reward',
-              amount: rewardAmount,
-              feeAmount: 0,
-              netAmount: rewardAmount,
-              direction: 'credit',
-              description: `${bounds.monthLabel} Best 10 Rank #${row.rank} Reward Credited (৳${rewardAmount})`.slice(
-                0,
-                240
-              ),
-              referenceId: winnerId,
-              taskCode: targetMonthKey,
-              taskName: `${bounds.monthLabel} Best 10 #${row.rank}`,
-              submissionId: winnerId,
-              approvedAt: nowIso,
-            },
-            ['createdAt']
-          )
-        );
-
-        if (winDoc) {
-          txWrites.push(
-            buildReplaceUpdateWrite(
-              'leaderboardWinners',
-              winnerId,
-              {
-                ...winDoc.data,
-                rewardStatus: 'awarded',
-                deliveredAt: nowIso,
-                monetaryValue: rewardAmount,
-                prizeTitle: effReward.title,
-                prizeDescription: effReward.description,
-                createdAt: preserveTimestamp(winDoc.raw, 'createdAt'),
-              },
-              winDoc.updateTime
-            )
-          );
-        }
-
-        if (!notifDoc && VALID_ID_REGEX.test(notifId)) {
-          txWrites.push(
-            buildCreateWrite(
-              'notifications',
-              notifId,
-              {
-                notificationId: notifId,
-                userId: row.userId,
-                type: 'leaderboard_reward',
-                title: `Best 10 Rank #${row.rank} Reward Credited!`,
-                message: `Congratulations! You finished Rank #${row.rank} in ${bounds.monthLabel} Best 10 and ৳${rewardAmount} has been automatically added to your wallet.`,
-                referenceId: winnerId,
-                isRead: false,
-              },
-              ['createdAt', 'updatedAt']
-            )
-          );
-        }
-
-        return { writes: txWrites, result: true };
-      });
-
-      if (didCredit) {
-        creditedCount += 1;
-        totalCreditedBdt += rewardAmount;
+      } catch (err) {
+        failedWinners.push({
+          rank: row.rank,
+          winnerId,
+          userId: row.userId,
+          error: err instanceof Error ? err.message : 'Failed to credit winner wallet',
+        });
       }
+    };
+
+    const CONCURRENCY = 5;
+    for (let i = 0; i < eligible.length; i += CONCURRENCY) {
+      await Promise.all(eligible.slice(i, i + CONCURRENCY).map(creditSingleWinner));
     }
 
-    return { creditedCount, totalCreditedBdt };
+    return { creditedCount, totalCreditedBdt, failedWinners };
   }
 
   // 11F. Auto-Settle Ended Dhaka Calendar Months (>= 2026-11) & Credit Top 10 Wallets
@@ -3689,6 +3546,7 @@ async function startServer() {
             settledMonths: [],
             totalCreditedCount: 0,
             totalCreditedBdt: 0,
+            failedWinners: [],
           });
           return;
         }
@@ -3739,7 +3597,8 @@ async function startServer() {
                 w.userId &&
                 (w.rewardStatus === 'pending' || w.rewardStatus === 'approved') &&
                 (w.monetaryValue > 0 || getEffectiveBest10RankReward(w.rank, rewards).amount > 0)
-            );
+            )
+            .sort((a, b) => a.rank - b.rank);
 
           if (pendingWinners.length > 0) {
             finalizedMonthsNeedingCredit.push({
@@ -3756,6 +3615,7 @@ async function startServer() {
             settledMonths: [],
             totalCreditedCount: 0,
             totalCreditedBdt: 0,
+            failedWinners: [],
           });
           return;
         }
@@ -3763,6 +3623,7 @@ async function startServer() {
         let totalCreditedCount = 0;
         let totalCreditedBdt = 0;
         const settledMonths: string[] = [];
+        const allFailedWinners: Array<{ rank: number; winnerId: string; userId: string; error: string }> = [];
 
         if (monthsNeedingFullFinalize.length > 0) {
           const [txDocs, userDocs] = await Promise.all([
@@ -3774,6 +3635,9 @@ async function startServer() {
             const out = await finalizeAndCreditMonthServer(mKey, admin, txDocs, userDocs);
             totalCreditedCount += out.creditedCount;
             totalCreditedBdt += out.totalCreditedBdt;
+            if (out.failedWinners?.length) {
+              allFailedWinners.push(...out.failedWinners);
+            }
             settledMonths.push(mKey);
           }
         }
@@ -3790,8 +3654,21 @@ async function startServer() {
             );
             totalCreditedCount += out.creditedCount;
             totalCreditedBdt += out.totalCreditedBdt;
-            settledMonths.push(item.monthKey);
+            if (out.failedWinners.length > 0) {
+              allFailedWinners.push(...out.failedWinners);
+            }
+            if (out.creditedCount > 0 || out.failedWinners.length === 0) {
+              settledMonths.push(item.monthKey);
+            }
           }
+        }
+
+        if (totalCreditedCount === 0 && allFailedWinners.length > 0) {
+          const sample = allFailedWinners
+            .slice(0, 3)
+            .map((f) => `Rank #${f.rank}: ${f.error}`)
+            .join(' | ');
+          throw new HttpError(403, `Winner wallet crediting failed: ${sample}`);
         }
 
         res.json({
@@ -3799,6 +3676,7 @@ async function startServer() {
           settledMonths,
           totalCreditedCount,
           totalCreditedBdt,
+          failedWinners: allFailedWinners,
         });
       } catch (err) {
         next(err);
@@ -4219,11 +4097,11 @@ async function startServer() {
     '/api/spin/play',
     requireVerifiedAuth,
     async (req: AuthedRequest, res: Response, next: NextFunction) => {
+      const nowMs = Date.now();
+      const dhaka = getDhakaSpinDateParts(nowMs);
+      const nowIso = new Date(nowMs).toISOString();
       try {
         const caller = req.authUser!;
-        const nowMs = Date.now();
-        const dhaka = getDhakaSpinDateParts(nowMs);
-        const nowIso = new Date(nowMs).toISOString();
 
         if (!dhaka.isOpenWindow) {
           throw new HttpError(403, SPIN_MESSAGES_BN.beforeOpen);
@@ -4423,15 +4301,13 @@ async function startServer() {
 
             if (walletDoc) {
               writes.push(
-                buildReplaceUpdateWrite(
+                buildMaskUpdateWrite(
                   'wallets',
                   caller.uid,
                   {
-                    ...walletDoc.data,
                     availableBalance: Number(walletDoc.data.availableBalance || 0) + prizeAmount,
                     totalEarnings: Number(walletDoc.data.totalEarnings || 0) + prizeAmount,
                     lastCreditedSubmissionId: recordId,
-                    createdAt: preserveTimestamp(walletDoc.raw, 'createdAt'),
                   },
                   walletDoc.updateTime
                 )
@@ -4458,13 +4334,11 @@ async function startServer() {
             }
 
             writes.push(
-              buildReplaceUpdateWrite(
+              buildMaskUpdateWrite(
                 'users',
                 caller.uid,
                 {
-                  ...userDoc.data,
                   totalEarnings: Number(userDoc.data.totalEarnings || 0) + prizeAmount,
-                  createdAt: preserveTimestamp(userDoc.raw, 'createdAt'),
                 },
                 userDoc.updateTime
               )
@@ -4488,6 +4362,15 @@ async function startServer() {
           messageBn: outcome.messageBn,
         });
       } catch (err) {
+        if (err instanceof HttpError && err.status === 403 && dhaka.hour === 22 && dhaka.minute <= 1) {
+          next(
+            new HttpError(
+              403,
+              'রাত ১০:০০ টা সবে শুরু হয়েছে বা সার্ভারের ঘড়ি কয়েক সেকেন্ড এগিয়ে আছে। কয়েক সেকেন্ড পর আবার চেষ্টা করুন।'
+            )
+          );
+          return;
+        }
         next(err);
       }
     }

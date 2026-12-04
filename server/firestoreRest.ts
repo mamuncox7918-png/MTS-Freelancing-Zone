@@ -181,6 +181,8 @@ export function preserveTimestamp(rawDoc: FirestoreRawDoc, fieldName: string): {
   return { __rawTimestamp: rawDoc.createTime };
 }
 
+const REST_TIMEOUT_MS = 18000;
+
 export async function getDocRest<T = Record<string, unknown>>(
   collectionName: string,
   docId: string,
@@ -197,6 +199,7 @@ export async function getDocRest<T = Record<string, unknown>>(
     headers: {
       Authorization: `Bearer ${idToken}`,
     },
+    signal: AbortSignal.timeout(REST_TIMEOUT_MS),
   });
 
   if (res.status === 404) {
@@ -236,6 +239,7 @@ export async function queryByUserFieldRest<T = Record<string, unknown>>(
         },
       },
     }),
+    signal: AbortSignal.timeout(REST_TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -270,6 +274,7 @@ export async function listCollectionRest<T = Record<string, unknown>>(
         limit,
       },
     }),
+    signal: AbortSignal.timeout(REST_TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -291,6 +296,9 @@ export interface RestWriteOperation {
   update?: {
     name: string;
     fields: Record<string, FirestoreRawValue>;
+  };
+  updateMask?: {
+    fieldPaths: string[];
   };
   delete?: string;
   updateTransforms?: Array<{
@@ -356,6 +364,38 @@ export function buildReplaceUpdateWrite(
   };
 }
 
+export function buildMaskUpdateWrite(
+  collectionName: string,
+  docId: string,
+  partialUpdatedFields: Record<string, unknown>,
+  updateTime: string,
+  serverTimeFields: string[] = ['updatedAt']
+): RestWriteOperation {
+  const fields: Record<string, FirestoreRawValue> = {};
+  const timeSet = new Set(serverTimeFields);
+  const fieldPaths: string[] = [];
+  for (const [k, v] of Object.entries(partialUpdatedFields)) {
+    if (!timeSet.has(k)) {
+      fields[k] = encodeValue(v);
+      fieldPaths.push(k);
+    }
+  }
+  return {
+    update: {
+      name: docResourceName(collectionName, docId),
+      fields,
+    },
+    updateMask: {
+      fieldPaths,
+    },
+    updateTransforms: serverTimeFields.map((fieldPath) => ({
+      fieldPath,
+      setToServerValue: 'REQUEST_TIME',
+    })),
+    currentDocument: { updateTime },
+  };
+}
+
 export function buildDeleteWrite(collectionName: string, docId: string): RestWriteOperation {
   return {
     delete: docResourceName(collectionName, docId),
@@ -372,6 +412,7 @@ async function commitWritesRest(idToken: string, writes: RestWriteOperation[]): 
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ writes }),
+    signal: AbortSignal.timeout(REST_TIMEOUT_MS),
   });
 
   if (!res.ok) {

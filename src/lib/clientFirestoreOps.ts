@@ -634,81 +634,82 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     }
 
     try {
-      const [userSnap, walletSnap] = await Promise.all([
-        getDoc(doc(db, 'users', uid)),
-        getDoc(doc(db, 'wallets', uid)),
-      ]);
-      if (!userSnap.exists() || userSnap.data().status !== 'approved') {
-        throw new Error('Only approved members can request withdrawals.');
-      }
-      if (!walletSnap.exists()) {
-        throw new Error('Member wallet not found.');
-      }
+      const result = await runTransaction(db, async (tx) => {
+        const userRef = doc(db, 'users', uid);
+        const walletRef = doc(db, 'wallets', uid);
+        const [userSnap, walletSnap] = await Promise.all([tx.get(userRef), tx.get(walletRef)]);
 
-      const profileData = userSnap.data();
-      const walletData = walletSnap.data();
-      const avail = Number(walletData.availableBalance || 0);
-      const reserved = Number(walletData.reservedWithdrawals || 0);
+        if (!userSnap.exists() || userSnap.data().status !== 'approved') {
+          throw new Error('Only approved members can request withdrawals.');
+        }
+        if (!walletSnap.exists()) {
+          throw new Error('Member wallet not found.');
+        }
 
-      if (avail < grossAmount) {
-        throw new Error(`Insufficient wallet balance. Available: ৳${avail}.`);
-      }
+        const profileData = userSnap.data();
+        const walletData = walletSnap.data();
+        const avail = Number(walletData.availableBalance || 0);
+        const reserved = Number(walletData.reservedWithdrawals || 0);
 
-      const feeAmount = FIXED_WITHDRAWAL_FEE;
-      const netAmount = grossAmount - feeAmount;
-      const withdrawalId = randomDocId('wdr');
-      const transactionId = randomDocId('tx');
-      const transactionCode = randomNumericCode('WDR', 6);
+        if (avail < grossAmount) {
+          throw new Error(`Insufficient wallet balance. Available: ৳${avail}.`);
+        }
 
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'wallets', uid), {
-        availableBalance: avail - grossAmount,
-        reservedWithdrawals: reserved + grossAmount,
-        lastWithdrawalId: withdrawalId,
-        updatedAt: serverTimestamp(),
+        const feeAmount = FIXED_WITHDRAWAL_FEE;
+        const netAmount = grossAmount - feeAmount;
+        const withdrawalId = randomDocId('wdr');
+        const transactionId = randomDocId('tx');
+        const transactionCode = randomNumericCode('WDR', 6);
+
+        tx.update(walletRef, {
+          availableBalance: Math.round((avail - grossAmount) * 100) / 100,
+          reservedWithdrawals: Math.round((reserved + grossAmount) * 100) / 100,
+          lastWithdrawalId: withdrawalId,
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(doc(db, 'withdrawals', withdrawalId), {
+          withdrawalId,
+          transactionCode,
+          userId: uid,
+          memberId: String(profileData.memberId),
+          memberName: String(profileData.fullName),
+          payoutMethod,
+          accountNumber,
+          grossAmount,
+          feeAmount,
+          netAmount,
+          status: 'pending',
+          adminNote: '',
+          paymentReference: '',
+          processedBy: '',
+          processedAt: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(doc(db, 'transactions', transactionId), {
+          transactionId,
+          userId: uid,
+          memberId: String(profileData.memberId),
+          type: 'withdrawal_request',
+          amount: grossAmount,
+          feeAmount,
+          netAmount,
+          direction: 'debit',
+          description: `${payoutMethod} withdrawal requested (${transactionCode}) · Gross ৳${grossAmount}, Fee ৳${feeAmount}, Receivable ৳${netAmount}`.slice(0, 900),
+          referenceId: withdrawalId,
+          createdAt: serverTimestamp(),
+        });
+
+        return {
+          ok: true,
+          withdrawalId,
+          transactionCode,
+          grossAmount,
+          feeAmount,
+          netAmount,
+        };
       });
-      batch.set(doc(db, 'withdrawals', withdrawalId), {
-        withdrawalId,
-        transactionCode,
-        userId: uid,
-        memberId: String(profileData.memberId),
-        memberName: String(profileData.fullName),
-        payoutMethod,
-        accountNumber,
-        grossAmount,
-        feeAmount,
-        netAmount,
-        status: 'pending',
-        adminNote: '',
-        paymentReference: '',
-        processedBy: '',
-        processedAt: '',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'transactions', transactionId), {
-        transactionId,
-        userId: uid,
-        memberId: String(profileData.memberId),
-        type: 'withdrawal_request',
-        amount: grossAmount,
-        feeAmount,
-        netAmount,
-        direction: 'debit',
-        description: `${payoutMethod} withdrawal requested (${transactionCode}) · Gross ৳${grossAmount}, Fee ৳${feeAmount}, Receivable ৳${netAmount}`,
-        referenceId: withdrawalId,
-        createdAt: serverTimestamp(),
-      });
-
-      await batch.commit();
-      return {
-        ok: true,
-        withdrawalId,
-        transactionCode,
-        grossAmount,
-        feeAmount,
-        netAmount,
-      } as unknown as T;
+      return result as unknown as T;
     } catch (err) {
       wrapPermError(err, OperationType.CREATE, 'withdrawals');
     }
@@ -1104,81 +1105,93 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     if (decision !== 'paid' && decision !== 'rejected') {
       throw new Error('Decision must be paid or rejected.');
     }
+    if (decision === 'rejected' && adminNote.length < 3) {
+      throw new Error('Please provide a rejection reason for the refund record.');
+    }
 
+    let stepPath = `withdrawals/${withdrawalId}`;
     try {
-      const wdrSnap = await getDoc(doc(db, 'withdrawals', withdrawalId));
-      if (!wdrSnap.exists()) throw new Error('Withdrawal request not found.');
-      const wdrData = wdrSnap.data();
-      if (wdrData.status !== 'pending') {
-        throw new Error(`Withdrawal ${wdrData.transactionCode} is already ${wdrData.status}.`);
-      }
+      await runTransaction(db, async (tx) => {
+        const wdrRef = doc(db, 'withdrawals', withdrawalId);
+        const wdrSnap = await tx.get(wdrRef);
+        if (!wdrSnap.exists()) throw new Error('Withdrawal request not found.');
+        const wdrData = wdrSnap.data();
+        if (wdrData.status !== 'pending') {
+          throw new Error(`Withdrawal ${wdrData.transactionCode} is already ${wdrData.status}. Duplicate processing prevented.`);
+        }
 
-      const memberUid = String(wdrData.userId);
-      const grossAmount = Number(wdrData.grossAmount);
-      const feeAmount = Number(wdrData.feeAmount);
-      const netAmount = Number(wdrData.netAmount);
-      const walletSnap = await getDoc(doc(db, 'wallets', memberUid));
-      if (!walletSnap.exists()) throw new Error('Member wallet not found.');
-      const walletData = walletSnap.data();
+        const memberUid = String(wdrData.userId);
+        const grossAmount = Number(wdrData.grossAmount);
+        const feeAmount = Number(wdrData.feeAmount);
+        const netAmount = Number(wdrData.netAmount);
+        const walletRef = doc(db, 'wallets', memberUid);
+        stepPath = `wallets/${memberUid}`;
+        const walletSnap = await tx.get(walletRef);
+        if (!walletSnap.exists()) throw new Error('Member wallet not found.');
+        const walletData = walletSnap.data();
 
-      const nowIso = new Date().toISOString();
-      const txId = randomDocId('tx');
-      const batch = writeBatch(db);
+        const nowIso = new Date().toISOString();
+        const txId = randomDocId('tx');
 
-      batch.update(doc(db, 'withdrawals', withdrawalId), {
-        status: decision,
-        paymentReference: decision === 'paid' ? paymentReference : '',
-        adminNote,
-        processedBy: uid,
-        processedAt: nowIso,
-        updatedAt: serverTimestamp(),
+        tx.update(wdrRef, {
+          status: decision,
+          paymentReference: decision === 'paid' ? paymentReference : '',
+          adminNote,
+          processedBy: uid,
+          processedAt: nowIso,
+          updatedAt: serverTimestamp(),
+        });
+
+        const prevAvail = Number(walletData.availableBalance || 0);
+        const prevReserved = Number(walletData.reservedWithdrawals || 0);
+        const prevTotalWithdrawals = Number(walletData.totalWithdrawals || 0);
+        const prevTotalFees = Number(walletData.totalWithdrawalFees || 0);
+
+        if (decision === 'paid') {
+          tx.update(walletRef, {
+            reservedWithdrawals: Math.max(0, Math.round((prevReserved - grossAmount) * 100) / 100),
+            totalWithdrawals: Math.round((prevTotalWithdrawals + grossAmount) * 100) / 100,
+            totalWithdrawalFees: Math.round((prevTotalFees + feeAmount) * 100) / 100,
+            updatedAt: serverTimestamp(),
+          });
+          tx.set(doc(db, 'transactions', txId), {
+            transactionId: txId,
+            userId: memberUid,
+            memberId: String(wdrData.memberId),
+            type: 'withdrawal_paid',
+            amount: grossAmount,
+            feeAmount,
+            netAmount,
+            direction: 'settlement',
+            description: `${wdrData.payoutMethod} payout completed (${wdrData.transactionCode})${paymentReference ? ` · Ref ${paymentReference}` : ''} · Sent ৳${netAmount} (Fee ৳${feeAmount})`.slice(0, 900),
+            referenceId: withdrawalId,
+            createdAt: serverTimestamp(),
+          });
+        } else {
+          tx.update(walletRef, {
+            availableBalance: Math.round((prevAvail + grossAmount) * 100) / 100,
+            reservedWithdrawals: Math.max(0, Math.round((prevReserved - grossAmount) * 100) / 100),
+            updatedAt: serverTimestamp(),
+          });
+          tx.set(doc(db, 'transactions', txId), {
+            transactionId: txId,
+            userId: memberUid,
+            memberId: String(wdrData.memberId),
+            type: 'withdrawal_refund',
+            amount: grossAmount,
+            feeAmount: 0,
+            netAmount: grossAmount,
+            direction: 'credit',
+            description: `Full refund for rejected ${wdrData.payoutMethod} withdrawal (${wdrData.transactionCode}): ৳${grossAmount} restored (${adminNote})`.slice(0, 900),
+            referenceId: withdrawalId,
+            createdAt: serverTimestamp(),
+          });
+        }
       });
 
-      if (decision === 'paid') {
-        batch.update(doc(db, 'wallets', memberUid), {
-          reservedWithdrawals: Math.max(0, Number(walletData.reservedWithdrawals || 0) - grossAmount),
-          totalWithdrawals: Number(walletData.totalWithdrawals || 0) + grossAmount,
-          totalWithdrawalFees: Number(walletData.totalWithdrawalFees || 0) + feeAmount,
-          updatedAt: serverTimestamp(),
-        });
-        batch.set(doc(db, 'transactions', txId), {
-          transactionId: txId,
-          userId: memberUid,
-          memberId: String(wdrData.memberId),
-          type: 'withdrawal_paid',
-          amount: grossAmount,
-          feeAmount,
-          netAmount,
-          direction: 'settlement',
-          description: `${wdrData.payoutMethod} payout completed (${wdrData.transactionCode})${paymentReference ? ` · Ref ${paymentReference}` : ''} · Sent ৳${netAmount} (Fee ৳${feeAmount})`,
-          referenceId: withdrawalId,
-          createdAt: serverTimestamp(),
-        });
-      } else {
-        batch.update(doc(db, 'wallets', memberUid), {
-          availableBalance: Number(walletData.availableBalance || 0) + grossAmount,
-          reservedWithdrawals: Math.max(0, Number(walletData.reservedWithdrawals || 0) - grossAmount),
-          updatedAt: serverTimestamp(),
-        });
-        batch.set(doc(db, 'transactions', txId), {
-          transactionId: txId,
-          userId: memberUid,
-          memberId: String(wdrData.memberId),
-          type: 'withdrawal_refund',
-          amount: grossAmount,
-          feeAmount: 0,
-          netAmount: grossAmount,
-          direction: 'credit',
-          description: `Full refund for rejected ${wdrData.payoutMethod} withdrawal (${wdrData.transactionCode}): ৳${grossAmount} restored (${adminNote})`,
-          referenceId: withdrawalId,
-          createdAt: serverTimestamp(),
-        });
-      }
-
-      await batch.commit();
       return { ok: true } as unknown as T;
     } catch (err) {
-      wrapPermError(err, OperationType.UPDATE, `withdrawals/${withdrawalId}`);
+      wrapPermError(err, OperationType.UPDATE, stepPath);
     }
   }
 
@@ -2421,153 +2434,182 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     rewards: LeaderboardRankRewardConfig[],
     nowIso: string,
     onStepPath?: (path: string) => void
-  ): Promise<{ creditedCount: number; totalCreditedBdt: number; stepPath: string }> {
+  ): Promise<{
+    creditedCount: number;
+    totalCreditedBdt: number;
+    failedWinners: Array<{ rank: number; winnerId: string; userId: string; error: string }>;
+    stepPath: string;
+  }> {
     const bounds = getDhakaMonthBounds(targetMonthKey);
     let creditedCount = 0;
     let totalCreditedBdt = 0;
     let stepPath = `leaderboardWinners/${targetMonthKey}`;
+    const failedWinners: Array<{ rank: number; winnerId: string; userId: string; error: string }> = [];
 
-    for (const row of winnersToCredit) {
+    const eligible = winnersToCredit
+      .filter((row) => {
+        if (!row.winnerId || !VALID_ID_REGEX.test(row.winnerId)) return false;
+        if (row.rewardStatus === 'cancelled' || row.rewardStatus === 'awarded') return false;
+        const effReward = getEffectiveBest10RankReward(row.rank, rewards);
+        const storedAmt = Number(row.monetaryValue || 0);
+        const rewardAmount =
+          storedAmt > 0 ? Math.round(storedAmt) : Math.round(effReward.amount);
+        if (rewardAmount <= 0) return false;
+        const rewardTxId = buildLeaderboardRewardTxId(targetMonthKey, row.userId);
+        return VALID_ID_REGEX.test(rewardTxId) && rewardTxId.length <= 128;
+      })
+      .sort((a, b) => a.rank - b.rank);
+
+    const creditSingleWinner = async (row: (typeof eligible)[number]) => {
       const winnerId = row.winnerId;
-      if (!winnerId || !VALID_ID_REGEX.test(winnerId)) continue;
-      if (row.rewardStatus === 'cancelled' || row.rewardStatus === 'awarded') continue;
-
       const effReward = getEffectiveBest10RankReward(row.rank, rewards);
       const storedAmt = Number(row.monetaryValue || 0);
       const rewardAmount =
         storedAmt > 0 ? Math.round(storedAmt) : Math.round(effReward.amount);
-      if (rewardAmount <= 0) continue;
-
       const rewardTxId = buildLeaderboardRewardTxId(targetMonthKey, row.userId);
-      if (!VALID_ID_REGEX.test(rewardTxId) || rewardTxId.length > 128) continue;
 
-      stepPath = `wallets/${row.userId} (tx ${rewardTxId})`;
-      onStepPath?.(stepPath);
+      const currentPath = `wallets/${row.userId} (tx ${rewardTxId})`;
+      stepPath = currentPath;
+      onStepPath?.(currentPath);
 
-      const didCredit = await runTransaction(db, async (tx) => {
-        const txRef = doc(db, 'transactions', rewardTxId);
-        const winRef = doc(db, 'leaderboardWinners', winnerId);
-        const walletRef = doc(db, 'wallets', row.userId);
-        const userRef = doc(db, 'users', row.userId);
-        const notifId = `notif_lb_${targetMonthKey}_${row.userId}`.slice(0, 128);
-        const notifRef = doc(db, 'notifications', notifId);
+      try {
+        const didCredit = await runTransaction(db, async (tx) => {
+          const txRef = doc(db, 'transactions', rewardTxId);
+          const winRef = doc(db, 'leaderboardWinners', winnerId);
+          const walletRef = doc(db, 'wallets', row.userId);
+          const userRef = doc(db, 'users', row.userId);
+          const notifId = `notif_lb_${targetMonthKey}_${row.userId}`.slice(0, 128);
+          const notifRef = doc(db, 'notifications', notifId);
 
-        const [txDocSnap, winDocSnap, walletDocSnap, userDocSnap, notifDocSnap] = await Promise.all([
-          tx.get(txRef),
-          tx.get(winRef),
-          tx.get(walletRef),
-          tx.get(userRef),
-          tx.get(notifRef),
-        ]);
+          const [txDocSnap, winDocSnap, walletDocSnap, userDocSnap, notifDocSnap] = await Promise.all([
+            tx.get(txRef),
+            tx.get(winRef),
+            tx.get(walletRef),
+            tx.get(userRef),
+            tx.get(notifRef),
+          ]);
 
-        if (txDocSnap.exists()) {
-          if (winDocSnap.exists() && winDocSnap.data().rewardStatus !== 'awarded') {
-            tx.update(winRef, {
-              rewardStatus: 'awarded',
-              deliveredAt: String(winDocSnap.data().deliveredAt || nowIso),
+          if (txDocSnap.exists()) {
+            if (winDocSnap.exists() && winDocSnap.data().rewardStatus !== 'awarded') {
+              tx.update(winRef, {
+                rewardStatus: 'awarded',
+                deliveredAt: String(winDocSnap.data().deliveredAt || nowIso),
+                updatedAt: serverTimestamp(),
+              });
+            }
+            return false;
+          }
+
+          if (winDocSnap.exists()) {
+            const st = winDocSnap.data().rewardStatus;
+            if (st === 'cancelled' || st === 'awarded') return false;
+          }
+
+          const safeMemberId = sanitizeMemberCode(
+            userDocSnap.exists() ? userDocSnap.data().memberId : row.memberId
+          );
+
+          if (walletDocSnap.exists()) {
+            const wData = walletDocSnap.data();
+            tx.update(walletRef, {
+              availableBalance: Number(wData.availableBalance || 0) + rewardAmount,
+              totalEarnings: Number(wData.totalEarnings || 0) + rewardAmount,
+              lastCreditedSubmissionId: winnerId,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.set(walletRef, {
+              userId: row.userId,
+              memberId: safeMemberId,
+              availableBalance: rewardAmount,
+              totalEarnings: rewardAmount,
+              totalWithdrawals: 0,
+              totalWithdrawalFees: 0,
+              reservedWithdrawals: 0,
+              lastWithdrawalId: '',
+              lastCreditedSubmissionId: winnerId,
+              createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
           }
-          return false;
-        }
 
-        if (winDocSnap.exists()) {
-          const st = winDocSnap.data().rewardStatus;
-          if (st === 'cancelled' || st === 'awarded') return false;
-        }
+          if (userDocSnap.exists()) {
+            const uData = userDocSnap.data();
+            tx.update(userRef, {
+              totalEarnings: Number(uData.totalEarnings || 0) + rewardAmount,
+              updatedAt: serverTimestamp(),
+            });
+          }
 
-        const safeMemberId = sanitizeMemberCode(
-          userDocSnap.exists() ? userDocSnap.data().memberId : row.memberId
-        );
-
-        if (walletDocSnap.exists()) {
-          const wData = walletDocSnap.data();
-          tx.update(walletRef, {
-            availableBalance: Number(wData.availableBalance || 0) + rewardAmount,
-            totalEarnings: Number(wData.totalEarnings || 0) + rewardAmount,
-            lastCreditedSubmissionId: winnerId,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          tx.set(walletRef, {
+          tx.set(txRef, {
+            transactionId: rewardTxId,
             userId: row.userId,
             memberId: safeMemberId,
-            availableBalance: rewardAmount,
-            totalEarnings: rewardAmount,
-            totalWithdrawals: 0,
-            totalWithdrawalFees: 0,
-            reservedWithdrawals: 0,
-            lastWithdrawalId: '',
-            lastCreditedSubmissionId: winnerId,
+            type: 'leaderboard_reward',
+            amount: rewardAmount,
+            feeAmount: 0,
+            netAmount: rewardAmount,
+            direction: 'credit',
+            description: `${bounds.monthLabel} Best 10 Rank #${row.rank} Reward Credited (৳${rewardAmount})`.slice(
+              0,
+              240
+            ),
+            referenceId: winnerId,
+            taskCode: targetMonthKey,
+            taskName: `${bounds.monthLabel} Best 10 #${row.rank}`,
+            submissionId: winnerId,
+            approvedAt: nowIso,
             createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
           });
-        }
 
-        if (userDocSnap.exists()) {
-          const uData = userDocSnap.data();
-          tx.update(userRef, {
-            totalEarnings: Number(uData.totalEarnings || 0) + rewardAmount,
-            updatedAt: serverTimestamp(),
-          });
-        }
+          if (winDocSnap.exists()) {
+            tx.update(winRef, {
+              rewardStatus: 'awarded',
+              deliveredAt: nowIso,
+              monetaryValue: rewardAmount,
+              prizeTitle: effReward.title,
+              prizeDescription: effReward.description,
+              updatedAt: serverTimestamp(),
+            });
+          }
 
-        tx.set(txRef, {
-          transactionId: rewardTxId,
-          userId: row.userId,
-          memberId: safeMemberId,
-          type: 'leaderboard_reward',
-          amount: rewardAmount,
-          feeAmount: 0,
-          netAmount: rewardAmount,
-          direction: 'credit',
-          description: `${bounds.monthLabel} Best 10 Rank #${row.rank} Reward Credited (৳${rewardAmount})`.slice(
-            0,
-            240
-          ),
-          referenceId: winnerId,
-          taskCode: targetMonthKey,
-          taskName: `${bounds.monthLabel} Best 10 #${row.rank}`,
-          submissionId: winnerId,
-          approvedAt: nowIso,
-          createdAt: serverTimestamp(),
+          if (!notifDocSnap.exists() && VALID_ID_REGEX.test(notifId)) {
+            tx.set(notifRef, {
+              notificationId: notifId,
+              userId: row.userId,
+              type: 'leaderboard_reward',
+              title: `Best 10 Rank #${row.rank} Reward Credited!`,
+              message: `Congratulations! You finished Rank #${row.rank} in ${bounds.monthLabel} Best 10 and ৳${rewardAmount} has been automatically added to your wallet.`,
+              referenceId: winnerId,
+              isRead: false,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          return true;
         });
 
-        if (winDocSnap.exists()) {
-          tx.update(winRef, {
-            rewardStatus: 'awarded',
-            deliveredAt: nowIso,
-            monetaryValue: rewardAmount,
-            prizeTitle: effReward.title,
-            prizeDescription: effReward.description,
-            updatedAt: serverTimestamp(),
-          });
+        if (didCredit) {
+          creditedCount += 1;
+          totalCreditedBdt += rewardAmount;
         }
-
-        if (!notifDocSnap.exists() && VALID_ID_REGEX.test(notifId)) {
-          tx.set(notifRef, {
-            notificationId: notifId,
-            userId: row.userId,
-            type: 'leaderboard_reward',
-            title: `Best 10 Rank #${row.rank} Reward Credited!`,
-            message: `Congratulations! You finished Rank #${row.rank} in ${bounds.monthLabel} Best 10 and ৳${rewardAmount} has been automatically added to your wallet.`,
-            referenceId: winnerId,
-            isRead: false,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        return true;
-      });
-
-      if (didCredit) {
-        creditedCount += 1;
-        totalCreditedBdt += rewardAmount;
+      } catch (err) {
+        failedWinners.push({
+          rank: row.rank,
+          winnerId,
+          userId: row.userId,
+          error: err instanceof Error ? err.message : 'Failed to credit winner wallet',
+        });
       }
+    };
+
+    const CONCURRENCY = 5;
+    for (let i = 0; i < eligible.length; i += CONCURRENCY) {
+      await Promise.all(eligible.slice(i, i + CONCURRENCY).map(creditSingleWinner));
     }
 
-    return { creditedCount, totalCreditedBdt, stepPath };
+    return { creditedCount, totalCreditedBdt, failedWinners, stepPath };
   }
 
   async function finalizeAndCreditMonthClient(
@@ -2576,7 +2618,12 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
     txDocsList: WalletTransaction[],
     userDocsList: UserProfile[],
     onStepPath?: (path: string) => void
-  ): Promise<{ winnerCount: number; creditedCount: number; totalCreditedBdt: number }> {
+  ): Promise<{
+    winnerCount: number;
+    creditedCount: number;
+    totalCreditedBdt: number;
+    failedWinners: Array<{ rank: number; winnerId: string; userId: string; error: string }>;
+  }> {
     const periodRef = doc(db, 'leaderboardPeriods', targetMonthKey);
     onStepPath?.(`leaderboardPeriods/${targetMonthKey}`);
     const periodSnap = await getDoc(periodRef);
@@ -2820,6 +2867,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
       winnerCount: computed.top10.length,
       creditedCount: creditRes.creditedCount,
       totalCreditedBdt: creditRes.totalCreditedBdt,
+      failedWinners: creditRes.failedWinners,
     };
   }
 
@@ -2879,6 +2927,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           settledMonths: [],
           totalCreditedCount: 0,
           totalCreditedBdt: 0,
+          failedWinners: [],
         } as unknown as T;
       }
 
@@ -2933,7 +2982,8 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
               w.userId &&
               (w.rewardStatus === 'pending' || w.rewardStatus === 'approved') &&
               (w.monetaryValue > 0 || getEffectiveBest10RankReward(w.rank, rewards).amount > 0)
-          );
+          )
+          .sort((a, b) => a.rank - b.rank);
 
         if (pendingWinners.length > 0) {
           finalizedMonthsNeedingCredit.push({
@@ -2950,12 +3000,19 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           settledMonths: [],
           totalCreditedCount: 0,
           totalCreditedBdt: 0,
+          failedWinners: [],
         } as unknown as T;
       }
 
       let totalCreditedCount = 0;
       let totalCreditedBdt = 0;
       const settledMonths: string[] = [];
+      const allFailedWinners: Array<{
+        rank: number;
+        winnerId: string;
+        userId: string;
+        error: string;
+      }> = [];
 
       if (monthsNeedingFullFinalize.length > 0) {
         activeStepPath = 'transactions';
@@ -2971,6 +3028,9 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           });
           totalCreditedCount += res.creditedCount;
           totalCreditedBdt += res.totalCreditedBdt;
+          if (res.failedWinners.length > 0) {
+            allFailedWinners.push(...res.failedWinners);
+          }
           settledMonths.push(mKey);
         }
       }
@@ -2990,8 +3050,21 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
           );
           totalCreditedCount += creditRes.creditedCount;
           totalCreditedBdt += creditRes.totalCreditedBdt;
-          settledMonths.push(item.monthKey);
+          if (creditRes.failedWinners.length > 0) {
+            allFailedWinners.push(...creditRes.failedWinners);
+          }
+          if (creditRes.creditedCount > 0 || creditRes.failedWinners.length === 0) {
+            settledMonths.push(item.monthKey);
+          }
         }
+      }
+
+      if (totalCreditedCount === 0 && allFailedWinners.length > 0) {
+        const sample = allFailedWinners
+          .slice(0, 3)
+          .map((f) => `Rank #${f.rank}: ${f.error}`)
+          .join(' | ');
+        throw new Error(`Winner wallet crediting failed: ${sample}`);
       }
 
       return {
@@ -2999,6 +3072,7 @@ export async function executeClientFirestoreFallback<T = Record<string, unknown>
         settledMonths,
         totalCreditedCount,
         totalCreditedBdt,
+        failedWinners: allFailedWinners,
       } as unknown as T;
     } catch (err) {
       wrapPermError(err, OperationType.WRITE, activeStepPath);

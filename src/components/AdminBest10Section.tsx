@@ -98,6 +98,10 @@ export function AdminBest10Section({
   const [winNotifyMember, setWinNotifyMember] = useState<boolean>(true);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [settleFeedback, setSettleFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const autoSyncedMonthsRef = useRef<Set<string>>(new Set());
 
   // Subscribe to all leaderboardPeriods
@@ -426,33 +430,46 @@ export function AdminBest10Section({
 
   const handleAutoSettleEndedMonths = async () => {
     onBanner(null);
+    setSettleFeedback(null);
     setBusyAction('auto_settle');
     try {
       const res = await apiRequest<{
         settledMonths?: string[];
         totalCreditedCount?: number;
         totalCreditedBdt?: number;
+        failedWinners?: Array<{ rank: number; winnerId?: string; userId?: string; error: string }>;
       }>('/api/admin/leaderboard/auto-settle', {
         method: 'POST',
       });
-      if (res.settledMonths && res.settledMonths.length > 0) {
-        onBanner({
-          type: 'success',
-          text: `Settled ${res.settledMonths.join(', ')} and auto-credited ${formatBdt(
-            res.totalCreditedBdt || 0
-          )} across ${res.totalCreditedCount || 0} winner wallets.`,
-        });
+      const failedCount = res.failedWinners?.length || 0;
+      if (failedCount > 0) {
+        const failedList = (res.failedWinners || [])
+          .slice(0, 3)
+          .map((f) => `Rank #${f.rank}: ${f.error}`)
+          .join(' · ');
+        const msg =
+          res.totalCreditedCount && res.totalCreditedCount > 0
+            ? `Credited ${formatBdt(res.totalCreditedBdt || 0)} across ${res.totalCreditedCount} winner wallets, but ${failedCount} winner(s) failed (${failedList}).`
+            : `Could not credit ${failedCount} winner wallet(s): ${failedList}`;
+        setSettleFeedback({ type: 'error', text: msg });
+        onBanner({ type: 'error', text: msg });
+      } else if (res.settledMonths && res.settledMonths.length > 0) {
+        const msg = `Settled ${res.settledMonths.join(', ')} and auto-credited ${formatBdt(
+          res.totalCreditedBdt || 0
+        )} across ${res.totalCreditedCount || 0} winner wallets.`;
+        setSettleFeedback({ type: 'success', text: msg });
+        onBanner({ type: 'success', text: msg });
       } else {
-        onBanner({
-          type: 'success',
-          text: 'All ended Best 10 months (from November 2026 onward) are already finalized and credited.',
-        });
+        const msg =
+          'All ended Best 10 months (from November 2026 onward) are already finalized and credited.';
+        setSettleFeedback({ type: 'success', text: msg });
+        onBanner({ type: 'success', text: msg });
       }
     } catch (err) {
-      onBanner({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Could not auto-settle ended Best 10 months.',
-      });
+      const msg =
+        err instanceof Error ? err.message : 'Could not auto-settle ended Best 10 months.';
+      setSettleFeedback({ type: 'error', text: msg });
+      onBanner({ type: 'error', text: msg });
     } finally {
       setBusyAction(null);
     }
@@ -689,6 +706,33 @@ export function AdminBest10Section({
           })}
         </div>
       </div>
+
+      {settleFeedback && (
+        <div
+          className={`rounded-2xl border p-4 flex items-start justify-between gap-3 ${
+            settleFeedback.type === 'error'
+              ? 'bg-rose-500/12 border-rose-400/40 text-rose-200'
+              : 'bg-emerald-500/12 border-emerald-400/40 text-emerald-200'
+          }`}
+        >
+          <div className="flex items-start gap-2.5 text-xs sm:text-sm">
+            {settleFeedback.type === 'error' ? (
+              <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+            )}
+            <span>{settleFeedback.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSettleFeedback(null)}
+            aria-label="Dismiss settle feedback"
+            className="text-white/60 hover:text-white shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {uncreditedFinalizedWinners.length > 0 && (
         <div className="rounded-2xl bg-amber-500/12 border border-amber-400/40 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

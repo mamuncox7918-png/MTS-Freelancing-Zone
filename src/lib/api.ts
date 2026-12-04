@@ -16,6 +16,7 @@ function detectKnownStaticHost(): boolean {
 
 let staticHostDetected = detectKnownStaticHost();
 let directRegistrationInFlight = false;
+let inFlightAutoSettle: Promise<unknown> | null = null;
 
 export function setDirectRegistrationActive(active: boolean) {
   directRegistrationInFlight = active;
@@ -54,12 +55,20 @@ function toReadableError(err: unknown): Error {
         // Keep original Error below
       }
     }
+    if (
+      raw.includes('Missing or insufficient permissions') &&
+      (raw.includes('spin') || raw.includes('Spin'))
+    ) {
+      return new Error(
+        'স্পিন সম্পন্ন করা যায়নি। অনুগ্রহ করে পেজ রিফ্রেশ করে রাত ১০:০০ টার পর আবার চেষ্টা করুন।'
+      );
+    }
     return err;
   }
   return new Error('Operation failed. Please try again.');
 }
 
-export async function apiRequest<T = Record<string, unknown>>(
+async function performApiRequest<T = Record<string, unknown>>(
   path: string,
   options: {
     method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -133,6 +142,30 @@ export async function apiRequest<T = Record<string, unknown>>(
     }
     throw toReadableError(err);
   }
+}
+
+export async function apiRequest<T = Record<string, unknown>>(
+  path: string,
+  options: {
+    method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+    body?: Record<string, unknown>;
+    forceRefreshToken?: boolean;
+  } = {}
+): Promise<T> {
+  const method = options.method || 'GET';
+  if (method === 'POST' && path === '/api/admin/leaderboard/auto-settle') {
+    if (inFlightAutoSettle) {
+      return inFlightAutoSettle as Promise<T>;
+    }
+    const req = performApiRequest<T>(path, options).finally(() => {
+      if (inFlightAutoSettle === req) {
+        inFlightAutoSettle = null;
+      }
+    });
+    inFlightAutoSettle = req;
+    return req;
+  }
+  return performApiRequest<T>(path, options);
 }
 
 export async function compressImageFile(
