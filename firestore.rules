@@ -1566,7 +1566,6 @@ service cloud.firestore {
         isAdmin();
       allow update: if isVerifiedAdminAuth() && isValidId(monthKey) && isValidLeaderboardPeriod(incoming()) &&
         incoming().monthKey == monthKey &&
-        (!('monthKey' in existing()) || incoming().monthKey == existing().monthKey) &&
         (('createdAt' in existing() && incoming().createdAt == existing().createdAt) || incoming().createdAt == request.time) &&
         incoming().updatedAt == request.time &&
         isAdmin();

@@ -2305,9 +2305,9 @@ async function startServer() {
                   Math.max(0, Math.floor(Number(existingPeriod.data.winnerCount || 0)))
                 ),
                 lastSyncedAt: String(existingPeriod.data.lastSyncedAt || nowIso).slice(0, 40),
-                createdAt: preserveTimestamp(existingPeriod.raw, 'createdAt'),
               },
-              existingPeriod.updateTime
+              existingPeriod.updateTime,
+              ['createdAt', 'updatedAt']
             )
           );
         } else {
@@ -2479,9 +2479,9 @@ async function startServer() {
                     reachedAtMs: stat.reachedAtMs,
                     lastTransactionId: stat.lastTransactionId,
                     lastSubmissionId: stat.lastSubmissionId,
-                    createdAt: preserveTimestamp(prev.raw, 'createdAt'),
                   },
-                  prev.updateTime
+                  prev.updateTime,
+                  ['createdAt', 'updatedAt']
                 )
               );
             }
@@ -2535,9 +2535,9 @@ async function startServer() {
                   reachedAtMs: 0,
                   lastTransactionId: 'admin_sync',
                   lastSubmissionId: '',
-                  createdAt: preserveTimestamp(prev.raw, 'createdAt'),
                 },
-                prev.updateTime
+                prev.updateTime,
+                ['createdAt', 'updatedAt']
               )
             );
           }
@@ -2570,9 +2570,9 @@ async function startServer() {
                         Math.max(0, Math.floor(Number(existingPeriod.data.winnerCount || 0)))
                       ),
                   lastSyncedAt: nowIso,
-                  createdAt: preserveTimestamp(existingPeriod.raw, 'createdAt'),
                 },
-                existingPeriod.updateTime
+                existingPeriod.updateTime,
+                ['createdAt', 'updatedAt']
               )
             );
           } else {
@@ -2635,8 +2635,9 @@ async function startServer() {
                 buildReplaceUpdateWrite(
                   'leaderboardWinners',
                   winnerId,
-                  { ...winPayload, createdAt: preserveTimestamp(prevWin.raw, 'createdAt') },
-                  prevWin.updateTime
+                  winPayload,
+                  prevWin.updateTime,
+                  ['createdAt', 'updatedAt']
                 )
               );
             } else {
@@ -2665,8 +2666,9 @@ async function startServer() {
                 buildReplaceUpdateWrite(
                   'leaderboardAdminNotes',
                   winnerId,
-                  { ...notePayload, createdAt: preserveTimestamp(prevNote.raw, 'createdAt') },
-                  prevNote.updateTime
+                  notePayload,
+                  prevNote.updateTime,
+                  ['createdAt', 'updatedAt']
                 )
               );
             } else {
@@ -2964,8 +2966,9 @@ async function startServer() {
                 buildReplaceUpdateWrite(
                   'leaderboardWinners',
                   winnerId,
-                  { ...winPayload, createdAt: preserveTimestamp(prevWin.raw, 'createdAt') },
-                  prevWin.updateTime
+                  winPayload,
+                  prevWin.updateTime,
+                  ['createdAt', 'updatedAt']
                 )
               );
             } else {
@@ -2994,8 +2997,9 @@ async function startServer() {
                 buildReplaceUpdateWrite(
                   'leaderboardAdminNotes',
                   winnerId,
-                  { ...notePayload, createdAt: preserveTimestamp(prevNote.raw, 'createdAt') },
-                  prevNote.updateTime
+                  notePayload,
+                  prevNote.updateTime,
+                  ['createdAt', 'updatedAt']
                 )
               );
             } else {
@@ -3085,9 +3089,9 @@ async function startServer() {
               reachedAtMs: stat.reachedAtMs,
               lastTransactionId: stat.lastTransactionId,
               lastSubmissionId: stat.lastSubmissionId,
-              createdAt: preserveTimestamp(prev.raw, 'createdAt'),
             },
-            prev.updateTime
+            prev.updateTime,
+            ['createdAt', 'updatedAt']
           )
         );
       } else {
@@ -3137,9 +3141,9 @@ async function startServer() {
               reachedAtMs: 0,
               lastTransactionId: 'admin_sync',
               lastSubmissionId: '',
-              createdAt: preserveTimestamp(prev.raw, 'createdAt'),
             },
-            prev.updateTime
+            prev.updateTime,
+            ['createdAt', 'updatedAt']
           )
         );
       }
