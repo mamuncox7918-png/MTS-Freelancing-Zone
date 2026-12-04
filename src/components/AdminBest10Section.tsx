@@ -23,6 +23,7 @@ import {
   getDhakaMonthBounds,
   getDhakaMonthKey,
   getEffectiveBest10RankReward,
+  getEndedDhakaMonthKeysToSettle,
   getRecentDhakaMonthKeys,
   normalizeRewardConfigs,
   sanitizeFirestoreId,
@@ -62,6 +63,7 @@ export function AdminBest10Section({
   const [monthEntries, setMonthEntries] = useState<MonthlyMemberEarning[]>([]);
   const [monthEntriesLoaded, setMonthEntriesLoaded] = useState<boolean>(false);
   const [winners, setWinners] = useState<LeaderboardWinner[]>([]);
+  const [endedMonthWinners, setEndedMonthWinners] = useState<LeaderboardWinner[]>([]);
   const [winnerNotes, setWinnerNotes] = useState<LeaderboardWinnerAdminMeta[]>([]);
 
   // Search & inspection states
@@ -104,9 +106,9 @@ export function AdminBest10Section({
   } | null>(null);
   const autoSyncedMonthsRef = useRef<Set<string>>(new Set());
 
-  // Subscribe to all leaderboardPeriods
+  // Subscribe to all leaderboardPeriods & ended-month winners (>= 2026-11) for approval awareness
   useEffect(() => {
-    const unsub = onSnapshot(
+    const unsubPeriods = onSnapshot(
       query(collection(db, 'leaderboardPeriods'), where('monthKey', '>=', '2000-01')),
       (snap) => {
         const list = snap.docs.map((d) => d.data() as LeaderboardPeriod);
@@ -116,7 +118,20 @@ export function AdminBest10Section({
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'leaderboardPeriods')
     );
-    return () => unsub();
+    const unsubEndedWinners = onSnapshot(
+      query(
+        collection(db, 'leaderboardWinners'),
+        where('monthKey', '>=', BEST10_AUTO_SETTLE_START_MONTH)
+      ),
+      (snap) => {
+        setEndedMonthWinners(snap.docs.map((d) => d.data() as LeaderboardWinner));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'leaderboardWinners')
+    );
+    return () => {
+      unsubPeriods();
+      unsubEndedWinners();
+    };
   }, []);
 
   const activePeriod = useMemo(
@@ -168,18 +183,33 @@ export function AdminBest10Section({
     return () => unsubs.forEach((u) => u());
   }, [selectedMonthKey, subTab, isFinalized]);
 
-  const uncreditedFinalizedWinners = useMemo(() => {
-    if (!isFinalized || selectedMonthKey < BEST10_AUTO_SETTLE_START_MONTH || selectedMonthKey >= currentMonthKey) {
-      return [];
-    }
-    return winners.filter((w) => {
-      const st = w.rewardStatus || 'pending';
-      if (st !== 'pending' && st !== 'approved') return false;
-      const eff = getEffectiveBest10RankReward(w.rank, activePeriod?.rewards);
-      const amt = Number(w.monetaryValue || 0) > 0 ? Number(w.monetaryValue) : eff.amount;
-      return amt > 0;
+  const endedMonths = useMemo(() => getEndedDhakaMonthKeysToSettle(3), []);
+
+  const unfinalizedEndedMonths = useMemo(() => {
+    if (!periodsLoaded) return [];
+    return endedMonths.filter((mKey) => {
+      const p = periods.find((item) => item.monthKey === mKey);
+      return !p || p.status !== 'finalized';
     });
-  }, [isFinalized, selectedMonthKey, currentMonthKey, winners, activePeriod?.rewards]);
+  }, [periodsLoaded, endedMonths, periods]);
+
+  const pendingApprovalByEndedMonth = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const mKey of endedMonths) {
+      const p = periods.find((item) => item.monthKey === mKey);
+      if (!p || p.status !== 'finalized') continue;
+      const count = endedMonthWinners.filter((w) => {
+        if (w.monthKey !== mKey) return false;
+        const st = w.rewardStatus || 'pending';
+        if (st !== 'pending' && st !== 'approved') return false;
+        const eff = getEffectiveBest10RankReward(w.rank, p.rewards);
+        const amt = Number(w.monetaryValue || 0) > 0 ? Number(w.monetaryValue) : eff.amount;
+        return amt > 0;
+      }).length;
+      if (count > 0) map.set(mKey, count);
+    }
+    return map;
+  }, [endedMonths, periods, endedMonthWinners]);
 
   // Populate reward draft form whenever selectedMonthKey or activePeriod updates
   useEffect(() => {
@@ -397,8 +427,6 @@ export function AdminBest10Section({
     try {
       const res = await apiRequest<{
         winnerCount: number;
-        creditedCount?: number;
-        totalCreditedBdt?: number;
       }>('/api/admin/leaderboard/finalize', {
         method: 'POST',
         body: {
@@ -410,13 +438,9 @@ export function AdminBest10Section({
       setFinalizeModalOpen(false);
       setFinalizeNote('');
       setSubTab('winners');
-      const creditedInfo =
-        res.creditedCount && res.creditedCount > 0
-          ? ` Credited ${formatBdt(res.totalCreditedBdt || 0)} across ${res.creditedCount} winner wallets.`
-          : '';
       onBanner({
         type: 'success',
-        text: `Finalized ${bounds.monthLabel} Best 10 leaderboard and locked ${res.winnerCount} archived winners.${creditedInfo}`,
+        text: `Finalized ${bounds.monthLabel} Best 10 Final List (${res.winnerCount} winners). Click "Approve" beside any member to add their reward to their wallet.`,
       });
     } catch (err) {
       onBanner({
@@ -435,39 +459,62 @@ export function AdminBest10Section({
     try {
       const res = await apiRequest<{
         settledMonths?: string[];
-        totalCreditedCount?: number;
-        totalCreditedBdt?: number;
-        failedWinners?: Array<{ rank: number; winnerId?: string; userId?: string; error: string }>;
       }>('/api/admin/leaderboard/auto-settle', {
         method: 'POST',
       });
-      const failedCount = res.failedWinners?.length || 0;
-      if (failedCount > 0) {
-        const failedList = (res.failedWinners || [])
-          .slice(0, 3)
-          .map((f) => `Rank #${f.rank}: ${f.error}`)
-          .join(' · ');
-        const msg =
-          res.totalCreditedCount && res.totalCreditedCount > 0
-            ? `Credited ${formatBdt(res.totalCreditedBdt || 0)} across ${res.totalCreditedCount} winner wallets, but ${failedCount} winner(s) failed (${failedList}).`
-            : `Could not credit ${failedCount} winner wallet(s): ${failedList}`;
-        setSettleFeedback({ type: 'error', text: msg });
-        onBanner({ type: 'error', text: msg });
-      } else if (res.settledMonths && res.settledMonths.length > 0) {
-        const msg = `Settled ${res.settledMonths.join(', ')} and auto-credited ${formatBdt(
-          res.totalCreditedBdt || 0
-        )} across ${res.totalCreditedCount || 0} winner wallets.`;
+      if (res.settledMonths && res.settledMonths.length > 0) {
+        const firstMonth = res.settledMonths[0];
+        setSelectedMonthKey(firstMonth);
+        setSubTab('winners');
+        const msg = `Generated Final List for ${res.settledMonths.join(
+          ', '
+        )}. Rewards stay Pending until you click "Approve" beside each member's name.`;
         setSettleFeedback({ type: 'success', text: msg });
         onBanner({ type: 'success', text: msg });
       } else {
         const msg =
-          'All ended Best 10 months (from November 2026 onward) are already finalized and credited.';
+          'All ended Best 10 months (from November 2026 onward) already have finalized lists generated. Open a finalized month to approve member rewards individually.';
         setSettleFeedback({ type: 'success', text: msg });
         onBanner({ type: 'success', text: msg });
       }
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : 'Could not auto-settle ended Best 10 months.';
+        err instanceof Error ? err.message : 'Could not generate ended month Best 10 final lists.';
+      setSettleFeedback({ type: 'error', text: msg });
+      onBanner({ type: 'error', text: msg });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleApproveWinner = async (w: LeaderboardWinner, noteOverride?: string) => {
+    onBanner(null);
+    setSettleFeedback(null);
+    setBusyAction(`approve_${w.winnerId}`);
+    try {
+      const eff = getEffectiveBest10RankReward(w.rank, activePeriod?.rewards);
+      const expectedAmt =
+        Number(w.monetaryValue || 0) > 0 ? Math.round(Number(w.monetaryValue)) : eff.amount;
+      const res = await apiRequest<{
+        alreadyApproved?: boolean;
+        creditedAmount?: number;
+        displayName?: string;
+      }>(`/api/admin/leaderboard/winners/${w.winnerId}/approve`, {
+        method: 'POST',
+        body: {
+          adminNote: noteOverride ?? '',
+        },
+      });
+      const msg = res.alreadyApproved
+        ? `Rank #${w.rank} (${w.displayName}) was already approved and credited to wallet.`
+        : `Approved Rank #${w.rank} (${w.displayName}) — ${formatBdt(
+            res.creditedAmount || expectedAmt
+          )} added to member wallet!`;
+      setSettleFeedback({ type: 'success', text: msg });
+      onBanner({ type: 'success', text: msg });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Failed to approve Best 10 winner reward.';
       setSettleFeedback({ type: 'error', text: msg });
       onBanner({ type: 'error', text: msg });
     } finally {
@@ -527,6 +574,13 @@ export function AdminBest10Section({
   const handleSaveWinnerStatus = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingWinner) return;
+    if (winStatusDraft === 'awarded' && editingWinner.rewardStatus !== 'awarded') {
+      const target = editingWinner;
+      const noteText = winAdminNoteDraft.trim();
+      setEditingWinner(null);
+      await handleApproveWinner(target, noteText);
+      return;
+    }
     onBanner(null);
     setBusyAction(`winner_${editingWinner.winnerId}`);
     try {
@@ -562,11 +616,22 @@ export function AdminBest10Section({
       case 'awarded':
         return 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300';
       case 'approved':
-        return 'bg-sky-500/15 border-sky-400/35 text-sky-200';
+        return 'bg-amber-500/15 border-amber-400/35 text-amber-200';
       case 'cancelled':
         return 'bg-rose-500/15 border-rose-400/35 text-rose-300';
       default:
         return 'bg-amber-500/15 border-amber-400/35 text-amber-300';
+    }
+  };
+
+  const formatRewardStatusLabel = (status: LeaderboardRewardStatus) => {
+    switch (status) {
+      case 'awarded':
+        return 'Approved ✓ · Added to Wallet';
+      case 'cancelled':
+        return 'Cancelled';
+      default:
+        return 'Pending Admin Approval';
     }
   };
 
@@ -601,7 +666,16 @@ export function AdminBest10Section({
             <select
               aria-label="Select leaderboard month"
               value={selectedMonthKey}
-              onChange={(e) => setSelectedMonthKey(e.target.value)}
+              onChange={(e) => {
+                const nextMonth = e.target.value;
+                setSelectedMonthKey(nextMonth);
+                const p = periods.find((item) => item.monthKey === nextMonth);
+                if (p?.status === 'finalized') {
+                  setSubTab('winners');
+                } else {
+                  setSubTab('standings');
+                }
+              }}
               className="min-h-[42px] px-3.5 rounded-xl bg-[#070E20] border border-white/15 text-xs sm:text-sm font-mono tabular-nums text-white"
             >
               {selectableMonths.map((mKey) => {
@@ -646,8 +720,10 @@ export function AdminBest10Section({
               onClick={() => void handleAutoSettleEndedMonths()}
               className="min-h-[42px] px-3.5 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/35 text-xs font-semibold text-teal-200 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
-              <Gift className="w-3.5 h-3.5" />
-              <span>{busyAction === 'auto_settle' ? 'Settling...' : 'Auto-Settle Ended Months'}</span>
+              <ClipboardList className="w-3.5 h-3.5" />
+              <span>
+                {busyAction === 'auto_settle' ? 'Generating...' : 'Generate Ended Month Lists'}
+              </span>
             </button>
 
             <button
@@ -660,7 +736,7 @@ export function AdminBest10Section({
               className="min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Lock className="w-3.5 h-3.5" />
-              <span>{isFinalized ? 'Re-Finalize Snapshot' : 'Finalize & Credit Rewards'}</span>
+              <span>{isFinalized ? 'Re-Finalize Snapshot' : 'Finalize Monthly List'}</span>
             </button>
           </div>
         </div>
@@ -683,7 +759,7 @@ export function AdminBest10Section({
               },
               {
                 id: 'winners',
-                label: `Finalized Winners & Delivery (${winners.length})`,
+                label: `Finalized Winners & Approve (${winners.length})`,
                 icon: Archive,
               },
             ] as const
@@ -734,16 +810,17 @@ export function AdminBest10Section({
         </div>
       )}
 
-      {uncreditedFinalizedWinners.length > 0 && (
+      {/* Alert for ended months without finalized Final List OR with pending winner approvals (visible even when viewing another month) */}
+      {unfinalizedEndedMonths.length > 0 && (
         <div className="rounded-2xl bg-amber-500/12 border border-amber-400/40 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
             <div>
               <p className="text-sm font-bold text-amber-200">
-                {bounds.monthLabel}: {uncreditedFinalizedWinners.length} Winner Wallets Still Uncredited
+                Ended Month Final List Ready: {unfinalizedEndedMonths.map((m) => getDhakaMonthBounds(m).monthLabel).join(', ')}
               </p>
               <p className="text-xs text-amber-100/80 mt-0.5">
-                {bounds.monthLabel} is finalized, but {uncreditedFinalizedWinners.length} Best 10 winner(s) still have pending rewards. Click the button to credit their wallets automatically now.
+                মাস শেষ হয়েছে। ফাইনাল লিস্ট তৈরি করতে নিচের বাটনে ক্লিক করুন — এরপর প্রতিটি মেম্বারের নামের পাশে থাকা Approve বাটনে ক্লিক করে রিওয়ার্ড যোগ করতে পারবেন।
               </p>
             </div>
           </div>
@@ -753,15 +830,49 @@ export function AdminBest10Section({
             onClick={() => void handleAutoSettleEndedMonths()}
             className="min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-2 shrink-0"
           >
-            <Gift className="w-4 h-4" />
+            <ClipboardList className="w-4 h-4" />
             <span>
-              {busyAction === 'auto_settle'
-                ? 'Crediting Wallets...'
-                : `Credit ${uncreditedFinalizedWinners.length} Winner Wallets Now`}
+              {busyAction === 'auto_settle' ? 'Generating List...' : 'Generate Final List Now'}
             </span>
           </button>
         </div>
       )}
+
+      {Array.from(pendingApprovalByEndedMonth.entries()).map(([mKey, pendingCount]) => {
+        const mb = getDhakaMonthBounds(mKey);
+        const isAlreadyViewingWinners = selectedMonthKey === mKey && subTab === 'winners';
+        return (
+          <div
+            key={`pending_banner_${mKey}`}
+            className="rounded-2xl bg-teal-500/12 border border-teal-400/40 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          >
+            <div className="flex items-start gap-3">
+              <Gift className="w-5 h-5 text-teal-300 shrink-0 mt-0.5" />
+              <div>
+                <p className="text-sm font-bold text-teal-200">
+                  {mb.monthLabel} Final List: {pendingCount} Winner(s) Waiting for Admin Approval
+                </p>
+                <p className="text-xs text-sky-100/80 mt-0.5">
+                  ফাইনাল লিস্ট প্রস্তুত আছে। মেম্বারদের নামের পাশে থাকা Approve বাটনে ক্লিক করলেই রিওয়ার্ড তাদের ওয়ালেট একাউন্টে যোগ হবে।
+                </p>
+              </div>
+            </div>
+            {!isAlreadyViewingWinners && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedMonthKey(mKey);
+                  setSubTab('winners');
+                }}
+                className="min-h-[42px] px-4 rounded-xl bg-teal-400 hover:bg-teal-300 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-2 shrink-0 whitespace-nowrap"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Open {mb.monthLabel} Final List & Approve</span>
+              </button>
+            )}
+          </div>
+        );
+      })}
 
       {/* SUB-TAB 1: LIVE STANDINGS & ALL MEMBER MONTHLY EARNINGS */}
       {subTab === 'standings' && (
@@ -791,7 +902,7 @@ export function AdminBest10Section({
             </div>
 
             <div className="rounded-2xl bg-[#0D1730]/95 border border-white/10 p-4">
-              <p className="text-xs text-sky-200/70">Monthly Auto-Reward Policy</p>
+              <p className="text-xs text-sky-200/70">Monthly Reward Policy</p>
               <p className="mt-1.5 text-sm sm:text-base font-bold text-amber-300">
                 1st–5th: ৳100 · 6th–10th: ৳50
               </p>
@@ -800,7 +911,7 @@ export function AdminBest10Section({
                 onClick={() => setSubTab('rewards')}
                 className="mt-1 text-xs font-semibold text-teal-300 hover:underline"
               >
-                Review / Customize 1st–10th Prizes →
+                Admin Approved at Month-End · Customize →
               </button>
             </div>
           </div>
@@ -837,7 +948,9 @@ export function AdminBest10Section({
               <div className="divide-y divide-white/8">
                 {filteredRankedMembers.map((row) => {
                   const isTop10 = row.rank <= 10;
-                  const configuredSlot = rewardDrafts[row.rank - 1];
+                  const effReward = isTop10
+                    ? getEffectiveBest10RankReward(row.rank, activePeriod?.rewards)
+                    : null;
                   return (
                     <div
                       key={row.userId}
@@ -874,9 +987,10 @@ export function AdminBest10Section({
                             <span className="text-xs font-mono tabular-nums text-teal-300">
                               {row.memberId}
                             </span>
-                            {isTop10 && (
-                              <span className="px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/30 text-[10px] font-semibold text-amber-200">
-                                Best 10
+                            {isTop10 && effReward && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/35 text-[11px] font-mono tabular-nums font-bold text-amber-200">
+                                <Gift className="w-3 h-3 text-amber-300 shrink-0" />
+                                <span>Reward: {formatBdt(effReward.amount)}</span>
                               </span>
                             )}
                           </div>
@@ -884,14 +998,11 @@ export function AdminBest10Section({
                             {row.approvedTaskCount} approved tasks · Reached{' '}
                             {formatDhakaDateTime(row.reachedAtMs)}
                           </p>
-                          {isTop10 && (() => {
-                            const eff = getEffectiveBest10RankReward(row.rank, activePeriod?.rewards);
-                            return (
-                              <p className="text-[11px] text-amber-200/95 font-medium mt-0.5">
-                                Month-End Auto Reward: {formatBdt(eff.amount)} ({eff.title})
-                              </p>
-                            );
-                          })()}
+                          {effReward && (
+                            <p className="text-[11px] text-amber-200/90 font-medium mt-0.5">
+                              {effReward.title} · Credited when Admin approves Final List
+                            </p>
+                          )}
                         </div>
                       </div>
 
@@ -936,8 +1047,8 @@ export function AdminBest10Section({
                 {bounds.monthLabel} Rewards Configuration (Ranks 1–10)
               </h2>
               <p className="text-xs text-sky-200/70 mt-0.5">
-                Default Best 10 auto rewards: Ranks 1–5 earn ৳100 and Ranks 6–10 earn ৳50,
-                automatically credited to winners&apos; wallets when the month ends.
+                Default Best 10 rewards: Ranks 1–5 earn ৳100 and Ranks 6–10 earn ৳50. Rewards are
+                added to winners&apos; wallets when Admin clicks Approve on the month-end Final List.
               </p>
             </div>
 
@@ -1090,18 +1201,20 @@ export function AdminBest10Section({
         </form>
       )}
 
-      {/* SUB-TAB 3: FINALIZED WINNERS ARCHIVE & PRIZE FULFILLMENT */}
+      {/* SUB-TAB 3: FINALIZED WINNERS FINAL LIST & ADMIN APPROVAL */}
       {subTab === 'winners' && (
         <div className="rounded-2xl bg-[#0D1730]/95 border border-white/10 overflow-hidden">
           <div className="p-5 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-bold text-white">
-                {bounds.monthLabel} Finalized Winners & Prize Delivery Tracker
+                {bounds.monthLabel} Final List &amp; Reward Approval
               </h2>
               <p className="text-xs text-sky-200/65">
                 {isFinalized
-                  ? `Locked on ${formatDateTime(activePeriod?.finalizedAt)} · Track Pending, Approved, Awarded, or Cancelled delivery.`
-                  : 'This month has not been finalized yet. Finalize the month to lock the official Top 10 winners snapshot.'}
+                  ? `Finalized on ${formatDateTime(activePeriod?.finalizedAt)} · Approved ${
+                      winners.filter((w) => w.rewardStatus === 'awarded').length
+                    }/${winners.length} · Click Approve beside any member to add their reward to their wallet.`
+                  : 'This month has not been finalized yet. Generate the Final List to lock the Top 10 members and approve their rewards.'}
               </p>
             </div>
 
@@ -1115,7 +1228,7 @@ export function AdminBest10Section({
                 className="min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
               >
                 <Lock className="w-3.5 h-3.5" />
-                <span>Finalize {bounds.monthLabel} Now</span>
+                <span>Finalize {bounds.monthLabel} List</span>
               </button>
             )}
           </div>
@@ -1128,17 +1241,30 @@ export function AdminBest10Section({
               <p className="text-xs text-sky-200/65">
                 {isFinalized
                   ? 'No members had approved eligible earnings during this month.'
-                  : 'Click "Finalize Month" once the monthly period concludes to generate official winner records.'}
+                  : 'Click "Finalize List" once the monthly period concludes to generate official winner records.'}
               </p>
             </div>
           ) : (
             <div className="divide-y divide-white/8">
               {winners.map((w) => {
                 const meta = noteByWinnerId.get(w.winnerId);
+                const eff = getEffectiveBest10RankReward(w.rank, activePeriod?.rewards);
+                const rewardAmt =
+                  Number(w.monetaryValue || 0) > 0
+                    ? Math.round(Number(w.monetaryValue))
+                    : Math.round(eff.amount);
+                const canApprove =
+                  w.rewardStatus !== 'awarded' &&
+                  w.rewardStatus !== 'cancelled' &&
+                  rewardAmt > 0;
+                const isApproving = busyAction === `approve_${w.winnerId}`;
+
                 return (
                   <div
                     key={w.winnerId}
-                    className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                    className={`p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+                      w.rewardStatus === 'awarded' ? 'bg-emerald-500/[0.03]' : ''
+                    }`}
                   >
                     <div className="flex items-start gap-3.5 min-w-0">
                       <div className="w-10 h-10 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-200 font-mono tabular-nums text-sm font-bold flex items-center justify-center shrink-0">
@@ -1157,12 +1283,16 @@ export function AdminBest10Section({
                               {meta.memberId}
                             </span>
                           )}
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/40 text-xs font-mono tabular-nums font-bold text-amber-200">
+                            <Gift className="w-3 h-3 text-amber-300 shrink-0" />
+                            <span>Reward: {formatBdt(rewardAmt)}</span>
+                          </span>
                           <span
-                            className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold capitalize ${formatRewardStatusBadge(
+                            className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold ${formatRewardStatusBadge(
                               w.rewardStatus
                             )}`}
                           >
-                            {w.rewardStatus}
+                            {formatRewardStatusLabel(w.rewardStatus)}
                           </span>
                         </div>
 
@@ -1171,18 +1301,13 @@ export function AdminBest10Section({
                           {w.approvedTaskCount} tasks
                         </p>
 
-                        <p className="text-xs text-amber-200/95">
-                          Prize:{' '}
-                          {w.prizeTitle
-                            ? `${w.prizeTitle}${
-                                w.monetaryValue > 0 ? ` (${formatBdt(w.monetaryValue)})` : ''
-                              }`
-                            : 'No prize configured for this rank'}
+                        <p className="text-xs text-amber-200/90">
+                          {w.prizeTitle || eff.title}
                         </p>
 
                         {w.deliveredAt && (
                           <p className="text-[11px] font-mono tabular-nums text-emerald-300">
-                            Delivery Date: {w.deliveredAt}
+                            Approved Date: {formatDateTime(w.deliveredAt)}
                           </p>
                         )}
                         {meta?.adminNote && (
@@ -1191,13 +1316,24 @@ export function AdminBest10Section({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {canApprove && (
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() => void handleApproveWinner(w)}
+                          className="min-h-[40px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                        >
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>{isApproving ? 'Approving...' : 'Approve'}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => openEditWinnerModal(w)}
-                        className="min-h-[40px] px-4 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/35 text-xs font-semibold text-teal-200 whitespace-nowrap"
+                        className="min-h-[40px] px-3.5 rounded-xl bg-white/8 hover:bg-white/12 border border-white/15 text-xs font-semibold text-sky-100 whitespace-nowrap"
                       >
-                        Update Delivery Status
+                        Details / Note
                       </button>
                     </div>
                   </div>
@@ -1355,12 +1491,14 @@ export function AdminBest10Section({
 
             <p className="text-xs sm:text-sm text-sky-200/80 leading-relaxed">
               This will reconcile all verified wallet transactions for{' '}
-              <span className="font-semibold text-white">{bounds.monthLabel}</span>, lock{' '}
+              <span className="font-semibold text-white">{bounds.monthLabel}</span> and create the
+              Final List for{' '}
               <span className="font-mono font-bold text-teal-300">
                 {computedLedger.top10.length}
               </span>{' '}
-              Top 10 winners, and automatically credit rewards (৳100 for Ranks 1–5 · ৳50 for Ranks
-              6–10) directly to each winner&apos;s wallet once (duplicate-protected).
+              Top 10 winners (৳100 for Ranks 1–5 · ৳50 for Ranks 6–10) in Pending status. No wallet
+              is credited automatically — you can click Approve beside each member&apos;s name on
+              the Final List to credit their wallet.
             </p>
 
             <div>
@@ -1554,17 +1692,17 @@ export function AdminBest10Section({
 
             <div>
               <label className="block text-xs font-medium text-sky-200/80 mb-1.5">
-                Reward Delivery Status
+                Reward Approval Status
               </label>
               <select
-                value={winStatusDraft}
+                value={winStatusDraft === 'approved' ? 'pending' : winStatusDraft}
+                disabled={editingWinner.rewardStatus === 'awarded'}
                 onChange={(e) => setWinStatusDraft(e.target.value as LeaderboardRewardStatus)}
-                className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#070E20] border border-white/15 text-sm text-white"
+                className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#070E20] border border-white/15 text-sm text-white disabled:opacity-60"
               >
-                <option value="pending">Pending</option>
-                <option value="approved">Approved</option>
-                <option value="awarded">Awarded (Delivered)</option>
-                <option value="cancelled">Cancelled</option>
+                <option value="pending">Pending Admin Approval</option>
+                <option value="awarded">Approve &amp; Add Reward to Wallet</option>
+                <option value="cancelled">Cancelled (No Reward)</option>
               </select>
             </div>
 

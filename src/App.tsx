@@ -31,10 +31,8 @@ import {
 } from './lib/firebase';
 import { apiRequest, formatBdt, toMillis } from './lib/api';
 import {
-  BEST10_AUTO_SETTLE_START_MONTH,
   getDhakaMonthKey,
   getEndedDhakaMonthKeysToSettle,
-  getPreviousDhakaMonthKey,
 } from './lib/leaderboard';
 import {
   AccountApprovalGate,
@@ -144,7 +142,7 @@ function AdminOnlyWorkspace({
     return () => window.clearInterval(timer);
   }, []);
 
-  // Automatically settle & credit rewards for ended months (>= 2026-11) with minimal quota
+  // Automatically finalize missing ended months (>= 2026-11) into a Pending Final List (Admin still approves each reward)
   useEffect(() => {
     if (profile.role !== 'admin') return;
     const endedMonths = getEndedDhakaMonthKeysToSettle(2);
@@ -152,7 +150,7 @@ function AdminOnlyWorkspace({
 
     const unsetCacheKey = endedMonths.find((mKey) => {
       try {
-        return window.localStorage.getItem(`mts_best10_settled_v3_${mKey}`) !== '1';
+        return window.localStorage.getItem(`mts_best10_list_finalized_v4_${mKey}`) !== '1';
       } catch {
         return true;
       }
@@ -164,8 +162,8 @@ function AdminOnlyWorkspace({
 
     (async () => {
       try {
-        let needsSettle = false;
-        const alreadyFullySettledMonths: string[] = [];
+        let needsFinalize = false;
+        const alreadyFinalizedMonths: string[] = [];
 
         for (const mKey of endedMonths) {
           const [pSnap, wSnap] = await Promise.all([
@@ -176,31 +174,27 @@ function AdminOnlyWorkspace({
           const isFinalized = pSnap.exists() && pSnap.data()?.status === 'finalized';
           const winnerCount = Number(pSnap.data()?.winnerCount ?? 0);
           const hasMissingWinners = isFinalized && wSnap.empty && winnerCount !== 0;
-          const hasUncreditedWinners = wSnap.docs.some((d) => {
-            const st = String(d.data()?.rewardStatus || '');
-            return st === 'pending' || st === 'approved';
-          });
 
-          if (isFinalized && !hasMissingWinners && !hasUncreditedWinners) {
-            alreadyFullySettledMonths.push(mKey);
+          if (isFinalized && !hasMissingWinners) {
+            alreadyFinalizedMonths.push(mKey);
           } else {
-            needsSettle = true;
+            needsFinalize = true;
           }
         }
 
-        for (const mKey of alreadyFullySettledMonths) {
+        for (const mKey of alreadyFinalizedMonths) {
           try {
-            window.localStorage.setItem(`mts_best10_settled_v3_${mKey}`, '1');
+            window.localStorage.setItem(`mts_best10_list_finalized_v4_${mKey}`, '1');
           } catch {
             // Ignore storage quota issues
           }
         }
 
-        if (needsSettle && !cancelled) {
+        if (needsFinalize && !cancelled) {
           await apiRequest('/api/admin/leaderboard/auto-settle', { method: 'POST' });
           for (const mKey of endedMonths) {
             try {
-              window.localStorage.setItem(`mts_best10_settled_v3_${mKey}`, '1');
+              window.localStorage.setItem(`mts_best10_list_finalized_v4_${mKey}`, '1');
             } catch {
               // Ignore storage quota issues
             }
@@ -537,74 +531,6 @@ function MemberOnlyWorkspace({
   const [customTasks, setCustomTasks] = useState<CustomTaskSubmission[]>([]);
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>([]);
-  const [memberMonthKey, setMemberMonthKey] = useState<string>(() => getDhakaMonthKey());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      const nextKey = getDhakaMonthKey();
-      setMemberMonthKey((prev) => (prev !== nextKey ? nextKey : prev));
-    }, 30000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  // Automatically claim any finalized ended-month Best 10 reward owed to this member (>= 2026-11)
-  useEffect(() => {
-    if (profile.status !== 'approved' || profile.role !== 'member') return;
-    const prevMonthKey = getPreviousDhakaMonthKey();
-    if (prevMonthKey < BEST10_AUTO_SETTLE_START_MONTH) return;
-
-    const storageKey = `mts_best10_claimed_v2_${prevMonthKey}_${profile.uid}`;
-    try {
-      if (window.localStorage.getItem(storageKey) === '1') return;
-    } catch {
-      // Ignore storage access errors
-    }
-
-    let cancelled = false;
-    (async () => {
-      try {
-        const periodSnap = await getDoc(doc(db, 'leaderboardPeriods', prevMonthKey));
-        if (!periodSnap.exists() || periodSnap.data()?.status !== 'finalized') return;
-
-        const winSnap = await getDocs(
-          query(collection(db, 'leaderboardWinners'), where('monthKey', '==', prevMonthKey))
-        );
-        const myWinner = winSnap.docs
-          .map((d) => d.data() as { userId?: string; rewardStatus?: string })
-          .find((w) => w.userId === profile.uid);
-
-        if (!myWinner) {
-          return;
-        }
-        if (myWinner.rewardStatus === 'awarded' || myWinner.rewardStatus === 'cancelled') {
-          try {
-            window.localStorage.setItem(storageKey, '1');
-          } catch {
-            // Ignore
-          }
-          return;
-        }
-
-        if (!cancelled) {
-          await apiRequest('/api/member/leaderboard/claim', {
-            method: 'POST',
-            body: { monthKey: prevMonthKey },
-          });
-          try {
-            window.localStorage.setItem(storageKey, '1');
-          } catch {
-            // Ignore
-          }
-        }
-      } catch {
-        // Retry automatically on next visit or Best 10 view
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [profile.status, profile.role, profile.uid, memberMonthKey]);
 
   const needsTasks = activeTab === 'home' || activeTab === 'tasks';
   const needsSubmissions =

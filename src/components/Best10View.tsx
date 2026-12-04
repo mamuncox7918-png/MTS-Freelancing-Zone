@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import {
   AlertCircle,
@@ -15,9 +15,8 @@ import {
   Trophy,
 } from 'lucide-react';
 import { db, OperationType, handleFirestoreError } from '../lib/firebase';
-import { apiRequest, formatBdt } from '../lib/api';
+import { formatBdt } from '../lib/api';
 import {
-  BEST10_AUTO_SETTLE_START_MONTH,
   BEST10_TOP10_REWARD_BDT,
   BEST10_TOP5_REWARD_BDT,
   getDhakaMonthBounds,
@@ -175,26 +174,6 @@ export function Best10View({
     if (!activePeriod || !activePeriod.rewardsPublished) return [];
     return normalizedRewards.filter((r) => r.enabled && r.prizeTitle.trim().length > 0);
   }, [activePeriod, normalizedRewards]);
-
-  const claimAttemptedRef = useRef<Set<string>>(new Set());
-
-  // If viewing a finalized month (>= 2026-11) where current member won and reward isn't marked awarded yet, trigger claim
-  useEffect(() => {
-    if (!isSelectedFinalized || selectedMonthKey < BEST10_AUTO_SETTLE_START_MONTH) return;
-    const myWin = archivedWinners.find(
-      (w) =>
-        w.userId === currentUserUid &&
-        (w.rewardStatus === 'pending' || w.rewardStatus === 'approved')
-    );
-    if (!myWin) return;
-    if (claimAttemptedRef.current.has(myWin.winnerId)) return;
-    claimAttemptedRef.current.add(myWin.winnerId);
-
-    apiRequest('/api/member/leaderboard/claim', {
-      method: 'POST',
-      body: { monthKey: selectedMonthKey },
-    }).catch(() => undefined);
-  }, [isSelectedFinalized, selectedMonthKey, archivedWinners, currentUserUid]);
 
   // Ranked rows (positions 1..10) + current member's own standing
   const { leaderboardRows, myStanding } = useMemo(() => {
@@ -474,10 +453,10 @@ export function Best10View({
             </div>
             <div>
               <h2 className="text-sm sm:text-base font-bold text-white">
-                {selectedBounds.monthLabel} Best 10 Auto Wallet Rewards
+                {selectedBounds.monthLabel} Best 10 Wallet Rewards
               </h2>
               <p className="text-xs text-sky-200/75">
-                মাস শেষ হওয়ার সাথে সাথে রিওয়ার্ড অটোমেটিক আপনার ওয়ালেট একাউন্টে যোগ হয়ে যাবে।
+                মাস শেষে ফাইনাল লিস্ট প্রকাশ হবে এবং এডমিন অ্যাপ্রুভ করার সাথে সাথে রিওয়ার্ড আপনার ওয়ালেটে যোগ হবে।
               </p>
             </div>
           </div>
@@ -493,7 +472,7 @@ export function Best10View({
             <div>
               <p className="text-xs font-bold text-amber-300">১ম থেকে ৫ম স্থান (Ranks #1 – #5)</p>
               <p className="text-[11px] text-sky-200/70 mt-0.5">
-                Top 5 Monthly Achievers · Auto Wallet Credit
+                Top 5 Monthly Achievers · Admin Approved Wallet Credit
               </p>
             </div>
             <span className="px-3 py-1.5 rounded-lg bg-amber-400/15 border border-amber-400/40 font-mono tabular-nums text-sm font-bold text-amber-200 shrink-0">
@@ -505,7 +484,7 @@ export function Best10View({
             <div>
               <p className="text-xs font-bold text-teal-300">৬ষ্ঠ থেকে ১০ম স্থান (Ranks #6 – #10)</p>
               <p className="text-[11px] text-sky-200/70 mt-0.5">
-                Top 6–10 Monthly Achievers · Auto Wallet Credit
+                Top 6–10 Monthly Achievers · Admin Approved Wallet Credit
               </p>
             </div>
             <span className="px-3 py-1.5 rounded-lg bg-teal-500/15 border border-teal-400/40 font-mono tabular-nums text-sm font-bold text-teal-200 shrink-0">
@@ -661,9 +640,13 @@ export function Best10View({
                           <span>Added to Wallet</span>
                         </>
                       ) : isSelectedFinalized ? (
-                        <span>{entry.rewardStatus === 'cancelled' ? 'Cancelled' : 'Auto-Crediting'}</span>
+                        <span>
+                          {entry.rewardStatus === 'cancelled'
+                            ? 'Cancelled'
+                            : 'Pending Admin Approval'}
+                        </span>
                       ) : (
-                        <span>Auto Month-End</span>
+                        <span>Month-End Reward</span>
                       )}
                     </span>
                   </div>
@@ -704,9 +687,11 @@ export function Best10View({
                 const statusLabel =
                   row.rewardStatus === 'awarded'
                     ? 'Added to Wallet ✓'
+                    : row.rewardStatus === 'cancelled'
+                    ? 'Cancelled'
                     : isSelectedFinalized
-                    ? 'Auto-Crediting'
-                    : 'Auto Month-End';
+                    ? 'Pending Admin Approval'
+                    : 'Month-End Reward';
                 return (
                   <div
                     key={`${selectedMonthKey}_rank_${row.rank}`}
