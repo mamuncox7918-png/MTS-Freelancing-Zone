@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { Component, useEffect, useRef, useState } from 'react';
-import { collection, doc, getDoc, getDocs, onSnapshot, query, where } from 'firebase/firestore';
+import React, { Component, useEffect, useState } from 'react';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import {
   Award,
   FileCheck2,
@@ -14,8 +14,6 @@ import {
   LogOut,
   Send,
   ShieldCheck,
-  Sparkles,
-  Trophy,
   UserCheck,
   UserCircle2,
   Users,
@@ -29,11 +27,7 @@ import {
   OperationType,
   handleFirestoreError,
 } from './lib/firebase';
-import { apiRequest, formatBdt, toMillis } from './lib/api';
-import {
-  getDhakaMonthKey,
-  getEndedDhakaMonthKeysToSettle,
-} from './lib/leaderboard';
+import { formatBdt, toMillis } from './lib/api';
 import {
   AccountApprovalGate,
   AuthPortal,
@@ -51,8 +45,6 @@ import {
   MemberWithdrawView,
   ProofSubmissionsView,
 } from './components/MemberViews';
-import { Best10View } from './components/Best10View';
-import { SpinWheelView } from './components/SpinWheelView';
 import { AdminPanel, AdminTab } from './components/AdminPanel';
 import { AssistantAdminPanel, AssistantAdminTab } from './components/AssistantAdminPanel';
 import { AvatarDisplay } from './components/MediaView';
@@ -130,87 +122,6 @@ function AdminOnlyWorkspace({
   onLogout: () => Promise<void>;
 }) {
   const [adminTab, setAdminTab] = useState<AdminTab>('overview');
-  const [dhakaMonthKey, setDhakaMonthKey] = useState<string>(() => getDhakaMonthKey());
-  const autoSettlingRef = useRef<boolean>(false);
-
-  // Detect Asia/Dhaka midnight month rollover even if Main Admin stays logged in
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      const nextKey = getDhakaMonthKey();
-      setDhakaMonthKey((prev) => (prev !== nextKey ? nextKey : prev));
-    }, 30000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  // Automatically finalize missing ended months (>= 2026-11) into a Pending Final List (Admin still approves each reward)
-  useEffect(() => {
-    if (profile.role !== 'admin') return;
-    const endedMonths = getEndedDhakaMonthKeysToSettle(2);
-    if (endedMonths.length === 0 || autoSettlingRef.current) return;
-
-    const unsetCacheKey = endedMonths.find((mKey) => {
-      try {
-        return window.localStorage.getItem(`mts_best10_list_finalized_v4_${mKey}`) !== '1';
-      } catch {
-        return true;
-      }
-    });
-    if (!unsetCacheKey) return;
-
-    let cancelled = false;
-    autoSettlingRef.current = true;
-
-    (async () => {
-      try {
-        let needsFinalize = false;
-        const alreadyFinalizedMonths: string[] = [];
-
-        for (const mKey of endedMonths) {
-          const [pSnap, wSnap] = await Promise.all([
-            getDoc(doc(db, 'leaderboardPeriods', mKey)),
-            getDocs(query(collection(db, 'leaderboardWinners'), where('monthKey', '==', mKey))),
-          ]);
-
-          const isFinalized = pSnap.exists() && pSnap.data()?.status === 'finalized';
-          const winnerCount = Number(pSnap.data()?.winnerCount ?? 0);
-          const hasMissingWinners = isFinalized && wSnap.empty && winnerCount !== 0;
-
-          if (isFinalized && !hasMissingWinners) {
-            alreadyFinalizedMonths.push(mKey);
-          } else {
-            needsFinalize = true;
-          }
-        }
-
-        for (const mKey of alreadyFinalizedMonths) {
-          try {
-            window.localStorage.setItem(`mts_best10_list_finalized_v4_${mKey}`, '1');
-          } catch {
-            // Ignore storage quota issues
-          }
-        }
-
-        if (needsFinalize && !cancelled) {
-          await apiRequest('/api/admin/leaderboard/auto-settle', { method: 'POST' });
-          for (const mKey of endedMonths) {
-            try {
-              window.localStorage.setItem(`mts_best10_list_finalized_v4_${mKey}`, '1');
-            } catch {
-              // Ignore storage quota issues
-            }
-          }
-        }
-      } catch {
-        // Silent retry on next admin visit or month rollover
-      } finally {
-        autoSettlingRef.current = false;
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [profile.role, dhakaMonthKey]);
 
   const adminSidebarLinks: {
     id: AdminTab;
@@ -218,8 +129,6 @@ function AdminOnlyWorkspace({
     icon: React.ComponentType<{ className?: string }>;
   }[] = [
     { id: 'overview', label: 'Overview', icon: ShieldCheck },
-    { id: 'best_10', label: 'Best 10 Leaderboard', icon: Trophy },
-    { id: 'spin', label: 'Daily Spin & Win', icon: Sparkles },
     { id: 'members', label: 'Members', icon: Users },
     { id: 'assistants', label: 'Assistant Admins', icon: UserCheck },
     { id: 'tasks', label: 'Manage Tasks', icon: Layers },
@@ -339,10 +248,7 @@ function AdminOnlyWorkspace({
           const isActive =
             adminTab === tab.id ||
             (tab.id === 'overview' &&
-              (adminTab === 'tasks' ||
-                adminTab === 'assistants' ||
-                adminTab === 'best_10' ||
-                adminTab === 'spin'));
+              (adminTab === 'tasks' || adminTab === 'assistants'));
           return (
             <button
               key={tab.id}
@@ -540,8 +446,7 @@ function MemberOnlyWorkspace({
     activeTab === 'proof' ||
     activeTab === 'profile';
   const needsCustomTasks = activeTab === 'home' || activeTab === 'custom_task';
-  const needsTransactions =
-    activeTab !== 'best_10' && activeTab !== 'withdraw' && activeTab !== 'spin';
+  const needsTransactions = activeTab !== 'withdraw';
   const needsWithdrawals = activeTab === 'home' || activeTab === 'withdraw';
 
   useEffect(() => {
@@ -615,8 +520,6 @@ function MemberOnlyWorkspace({
     icon: React.ComponentType<{ className?: string }>;
   }[] = [
     { id: 'home', label: 'Dashboard', icon: Home },
-    { id: 'best_10', label: 'Best 10', icon: Trophy },
-    { id: 'spin', label: 'Daily Spin (স্পিন)', icon: Sparkles },
     { id: 'tasks', label: 'Available Tasks', icon: Layers },
     { id: 'custom_task', label: 'Custom Task Submission', icon: FilePlus2 },
     { id: 'completed', label: 'Completed Tasks', icon: Award },
@@ -701,32 +604,6 @@ function MemberOnlyWorkspace({
         </button>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setActiveTab('spin')}
-            className={`min-h-[34px] px-2 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
-              activeTab === 'spin'
-                ? 'bg-pink-500 text-white border-pink-400'
-                : 'bg-pink-500/15 hover:bg-pink-500/25 border-pink-400/35 text-pink-200'
-            }`}
-            aria-label="Open Daily Spin and Win"
-          >
-            <Sparkles className="w-3 h-3" />
-            <span>স্পিন</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('best_10')}
-            className={`min-h-[34px] px-2 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
-              activeTab === 'best_10'
-                ? 'bg-amber-400 text-slate-950 border-amber-300'
-                : 'bg-amber-400/15 hover:bg-amber-400/25 border-amber-400/35 text-amber-200'
-            }`}
-            aria-label="Open Best 10 Monthly Leaderboard"
-          >
-            <Trophy className="w-3 h-3" />
-            <span>Best 10</span>
-          </button>
           <PWAInstallButton compact />
           <button
             type="button"
@@ -745,11 +622,7 @@ function MemberOnlyWorkspace({
 
       {/* Main Responsive Content Container */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 py-5 sm:px-6 lg:px-8 lg:py-8 pb-24 lg:pb-10">
-        {activeTab === 'best_10' ? (
-          <Best10View currentUserUid={profile.uid} onNavigate={setActiveTab} />
-        ) : activeTab === 'spin' ? (
-          <SpinWheelView profile={profile} wallet={wallet} onNavigate={setActiveTab} />
-        ) : activeTab === 'tasks' ? (
+        {activeTab === 'tasks' ? (
           <MemberTasksView
             tasks={tasks}
             submissions={submissions}

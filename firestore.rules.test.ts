@@ -422,7 +422,7 @@ export async function runFirestoreRulesAudit(emulatorHost = '127.0.0.1', emulato
       })
     );
 
-    // Dirty Dozen #12: Shadow field injection, Best 10 leaderboard spoofing, & private proof/admin-note isolation
+    // Dirty Dozen #12: Shadow field injection & private proof isolation
     await assertFails(
       updateDoc(doc(member1Db, 'users', 'member_1'), {
         fullName: 'Updated Name',
@@ -430,46 +430,6 @@ export async function runFirestoreRulesAudit(emulatorHost = '127.0.0.1', emulato
         updatedAt: serverTimestamp(),
       })
     );
-    await assertFails(
-      setDoc(doc(member1Db, 'monthlyMemberEarnings', '2026-10_member_1'), {
-        entryId: '2026-10_member_1',
-        monthKey: '2026-10',
-        userId: 'member_1',
-        displayName: 'Approved Member One',
-        photoAssetId: '',
-        isEligibleMember: true,
-        eligibleEarnings: 999999,
-        approvedTaskCount: 50,
-        reachedAtMs: Date.now(),
-        lastTransactionId: 'tx_forged',
-        lastSubmissionId: 'sub_forged',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
-    await assertFails(
-      setDoc(doc(assistantDb, 'leaderboardWinners', '2026-10_01'), {
-        winnerId: '2026-10_01',
-        monthKey: '2026-10',
-        rank: 1,
-        userId: 'member_1',
-        displayName: 'Approved Member One',
-        photoAssetId: '',
-        eligibleEarnings: 5000,
-        approvedTaskCount: 10,
-        reachedAtMs: Date.now(),
-        prizeTitle: 'Unauthorized Winner',
-        prizeDescription: '',
-        monetaryValue: 1000,
-        rewardStatus: 'awarded',
-        deliveredAt: '2026-10-31',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
-    await assertFails(getDocs(collection(member1Db, 'leaderboardAdminNotes')));
-    // Cross-member avatar GET is permitted for leaderboard rendering, whereas cross-member proof GET is denied
-    await assertSucceeds(getDoc(doc(attackerDb, 'mediaAssets', 'avatar_m1')));
     await assertFails(getDoc(doc(attackerDb, 'mediaAssets', 'asset_m1')));
 
     // Positive Assertion A: Assistant Admin can inspect & recommend on custom task without crediting wallet
@@ -520,115 +480,24 @@ export async function runFirestoreRulesAudit(emulatorHost = '127.0.0.1', emulato
       approvedAt: nowIso,
       createdAt: serverTimestamp(),
     });
-    assistantBatch.set(doc(assistantDb, 'monthlyMemberEarnings', '2026-10_member_1'), {
-      entryId: '2026-10_member_1',
-      monthKey: '2026-10',
-      userId: 'member_1',
-      displayName: 'Approved Member One',
-      photoAssetId: '',
-      isEligibleMember: true,
-      eligibleEarnings: 20,
-      approvedTaskCount: 1,
-      reachedAtMs: Date.parse(nowIso),
-      lastTransactionId: 'tx_reward_sub_pending_1',
-      lastSubmissionId: 'sub_pending_1',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
     await assertSucceeds(assistantBatch.commit());
 
-    // Positive Assertion C: Main Admin can purge legacy approved submissions
+    // Positive Assertion C: Main Admin can purge legacy approved submissions & create 1-character task titles
     await assertSucceeds(deleteDoc(doc(realAdminDb, 'submissions', 'sub_done')));
-
-    // Dirty Dozen #13: Forged Spin Win credit without atomic spinSessions pool decrement
-    await assertFails(
-      setDoc(doc(member1Db, 'spinRecords', 'spin_2026-11-30_member_1'), {
-        recordId: 'spin_2026-11-30_member_1',
-        sessionDate: '2026-11-30',
-        userId: 'member_1',
-        memberId: 'MTS-100001',
-        memberName: 'Approved Member One',
-        photoAssetId: '',
-        dayType: 'monday',
-        prizeAmount: 100,
-        prizeLabel: '১০০ টাকা',
-        isWinner: true,
-        slotNumber: 1,
-        walletCredited: true,
-        transactionId: 'tx_spin_2026-11-30_member_1',
-        spunAtDhaka: '2026-11-30 22:05:00 BST',
-        createdAt: serverTimestamp(),
-      })
-    );
-    await assertFails(
-      setDoc(doc(member1Db, 'transactions', 'tx_spin_2026-11-30_member_1'), {
-        transactionId: 'tx_spin_2026-11-30_member_1',
-        userId: 'member_1',
-        memberId: 'MTS-100001',
-        type: 'spin_win',
-        amount: 100,
-        feeAmount: 0,
-        netAmount: 100,
-        direction: 'credit',
-        description: 'Forged spin win',
-        referenceId: 'spin_2026-11-30_member_1',
-        createdAt: serverTimestamp(),
-      })
-    );
-
-    // Dirty Dozen #14: Unauthorized Spin Config write & budget overflow (>100 BDT / >30 slots)
-    await assertFails(
-      setDoc(doc(member1Db, 'spinConfig', 'global'), {
-        configId: 'global',
-        isEnabled: true,
-        openHourDhaka: 22,
-        maxDailyParticipants: 30,
-        maxDailyBudgetBdt: 100,
-        normalPool: { p0: 16, p5: 10, p10: 3, p20: 1, p50: 0, p100: 0 },
-        mondayPool: { p0: 28, p5: 0, p10: 0, p20: 0, p50: 2, p100: 0 },
-        fridayPool: { p0: 29, p5: 0, p10: 0, p20: 0, p50: 0, p100: 1 },
-        updatedBy: 'member_1',
+    await assertSucceeds(
+      setDoc(doc(realAdminDb, 'tasks', 'tsk_short_title'), {
+        taskId: 'tsk_short_title',
+        taskCode: 'TSK-10002',
+        title: 'X',
+        instructions: 'Follow kore ss diba',
+        externalLink: 'https://x.com/Koli424571',
+        rewardAmount: 3,
+        isActive: true,
+        createdBy: 'admin_1',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       })
     );
-    await assertFails(
-      setDoc(doc(realAdminDb, 'spinConfig', 'global'), {
-        configId: 'global',
-        isEnabled: true,
-        openHourDhaka: 22,
-        maxDailyParticipants: 30,
-        maxDailyBudgetBdt: 500,
-        normalPool: { p0: 0, p5: 0, p10: 0, p20: 0, p50: 0, p100: 5 },
-        mondayPool: { p0: 28, p5: 0, p10: 0, p20: 0, p50: 2, p100: 0 },
-        fridayPool: { p0: 29, p5: 0, p10: 0, p20: 0, p50: 0, p100: 1 },
-        updatedBy: 'admin_1',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
-    await assertFails(
-      updateDoc(doc(member1Db, 'wallets', 'member_1'), {
-        availableBalance: 270,
-        totalEarnings: 270,
-        lastCreditedSubmissionId: 'spin_2026-11-30_member_1',
-        updatedAt: serverTimestamp(),
-      })
-    );
-    await assertFails(
-      updateDoc(doc(member1Db, 'users', 'member_1'), {
-        totalEarnings: 270,
-        updatedAt: serverTimestamp(),
-      })
-    );
-
-    // Dirty Dozen #15: Non-existent spinRecords / transactions / notifications reads must cleanly resolve for owner/admin and fail cross-user
-    await assertSucceeds(getDoc(doc(member1Db, 'spinRecords', 'spin_2026-12-01_member_1')));
-    await assertFails(getDoc(doc(member1Db, 'spinRecords', 'spin_2026-12-01_member_2')));
-    await assertSucceeds(getDoc(doc(member1Db, 'transactions', 'tx_lb_2026-11_member_1')));
-    await assertFails(getDoc(doc(member1Db, 'transactions', 'tx_lb_2026-11_member_2')));
-    await assertSucceeds(getDoc(doc(realAdminDb, 'transactions', 'tx_lb_2026-11_member_1')));
-    await assertSucceeds(getDoc(doc(realAdminDb, 'notifications', 'notif_lb_2026-11_member_1')));
   } finally {
     await testEnv.cleanup();
   }

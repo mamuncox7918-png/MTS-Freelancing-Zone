@@ -16,7 +16,6 @@ function detectKnownStaticHost(): boolean {
 
 let staticHostDetected = detectKnownStaticHost();
 let directRegistrationInFlight = false;
-let inFlightAutoSettle: Promise<unknown> | null = null;
 
 export function setDirectRegistrationActive(active: boolean) {
   directRegistrationInFlight = active;
@@ -35,11 +34,6 @@ function toReadableError(err: unknown): Error {
         if (parsed.error) {
           if (parsed.error.includes('Missing or insufficient permissions')) {
             const p = parsed.path || '';
-            if (p.startsWith('spinRecords') || p.startsWith('spinSessions') || p.startsWith('spinAuditLogs')) {
-              return new Error(
-                'স্পিন সম্পন্ন করা যায়নি। অনুগ্রহ করে পেজ রিফ্রেশ করে রাত ১০:০০ টার পর আবার চেষ্টা করুন।'
-              );
-            }
             if (p.startsWith('withdrawals') || p.startsWith('submissions') || p.startsWith('customTasks')) {
               return new Error(
                 `অনুমতি পাওয়া যায়নি (${p})। অনুগ্রহ করে পেজ রিফ্রেশ করে আবার চেষ্টা করুন।`
@@ -54,14 +48,6 @@ function toReadableError(err: unknown): Error {
       } catch {
         // Keep original Error below
       }
-    }
-    if (
-      raw.includes('Missing or insufficient permissions') &&
-      (raw.includes('spin') || raw.includes('Spin'))
-    ) {
-      return new Error(
-        'স্পিন সম্পন্ন করা যায়নি। অনুগ্রহ করে পেজ রিফ্রেশ করে রাত ১০:০০ টার পর আবার চেষ্টা করুন।'
-      );
     }
     return err;
   }
@@ -152,19 +138,6 @@ export async function apiRequest<T = Record<string, unknown>>(
     forceRefreshToken?: boolean;
   } = {}
 ): Promise<T> {
-  const method = options.method || 'GET';
-  if (method === 'POST' && path === '/api/admin/leaderboard/auto-settle') {
-    if (inFlightAutoSettle) {
-      return inFlightAutoSettle as Promise<T>;
-    }
-    const req = performApiRequest<T>(path, options).finally(() => {
-      if (inFlightAutoSettle === req) {
-        inFlightAutoSettle = null;
-      }
-    });
-    inFlightAutoSettle = req;
-    return req;
-  }
   return performApiRequest<T>(path, options);
 }
 

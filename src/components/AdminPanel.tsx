@@ -9,9 +9,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
-  Sparkles,
   Trash2,
-  Trophy,
   UserCheck,
   UserPlus,
   X,
@@ -28,14 +26,7 @@ import {
   isTaskExpired,
   toMillis,
 } from '../lib/api';
-import {
-  computeMonthlyLeaderboardFromTransactions,
-  getDhakaMonthBounds,
-  getDhakaMonthKey,
-  getUnreversedRewardTransactions,
-} from '../lib/leaderboard';
-import { AdminBest10Section } from './AdminBest10Section';
-import { AdminSpinSection } from './AdminSpinSection';
+import { getUnreversedRewardTransactions } from '../lib/dhakaTime';
 import { AdminInspectedMemberModal } from './AdminInspectedMemberModal';
 import { AvatarDisplay, ProofScreenshotViewer } from './MediaView';
 import {
@@ -48,7 +39,6 @@ import {
   MAX_TASK_INSTRUCTIONS_LENGTH,
   MAX_TASK_TITLE_LENGTH,
   MemberWallet,
-  MonthlyMemberEarning,
   TaskItem,
   TaskSubmission,
   UserProfile,
@@ -58,8 +48,6 @@ import {
 
 export type AdminTab =
   | 'overview'
-  | 'best_10'
-  | 'spin'
   | 'members'
   | 'assistants'
   | 'tasks'
@@ -95,7 +83,6 @@ export function AdminPanel({
   const [customTasks, setCustomTasks] = useState<CustomTaskSubmission[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>([]);
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
-  const [currentMonthEntries, setCurrentMonthEntries] = useState<MonthlyMemberEarning[]>([]);
   const [transactionsLoaded, setTransactionsLoaded] = useState(false);
   const [purgingApproved, setPurgingApproved] = useState(false);
 
@@ -128,6 +115,7 @@ export function AdminPanel({
   const [taskLink, setTaskLink] = useState('');
   const [taskReward, setTaskReward] = useState('20');
   const [taskActive, setTaskActive] = useState(true);
+  const [taskModalError, setTaskModalError] = useState<string | null>(null);
 
   // Proof submission review state
   const [subFilter, setSubFilter] = useState<'pending' | 'rejected'>('pending');
@@ -163,8 +151,7 @@ export function AdminPanel({
     activeTab === 'withdrawals' ||
     activeTab === 'ledger' ||
     hasInspectedMember;
-  const needsTransactions =
-    activeTab === 'ledger' || activeTab === 'best_10' || hasInspectedMember;
+  const needsTransactions = activeTab === 'ledger' || hasInspectedMember;
   const needsSubmissions =
     activeTab === 'overview' || activeTab === 'submissions' || hasInspectedMember;
   const effectiveSubStatus = activeTab === 'submissions' ? subFilter : 'pending';
@@ -284,30 +271,6 @@ export function AdminPanel({
     );
   }, [currentAdmin.role, needsTransactions]);
 
-  useEffect(() => {
-    if (currentAdmin.role !== 'admin' || activeTab !== 'overview') return;
-    return onSnapshot(
-      query(
-        collection(db, 'monthlyMemberEarnings'),
-        where('monthKey', '==', getDhakaMonthKey())
-      ),
-      (snap) => {
-        setCurrentMonthEntries(snap.docs.map((d) => d.data() as MonthlyMemberEarning));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'monthlyMemberEarnings')
-    );
-  }, [currentAdmin.role, activeTab]);
-
-  const currentDhakaMonthKey = useMemo(() => getDhakaMonthKey(), []);
-  const currentDhakaBounds = useMemo(
-    () => getDhakaMonthBounds(currentDhakaMonthKey),
-    [currentDhakaMonthKey]
-  );
-  const currentMonthLeaderboard = useMemo(
-    () => computeMonthlyLeaderboardFromTransactions(currentDhakaMonthKey, transactions, users),
-    [currentDhakaMonthKey, transactions, users]
-  );
-
   const walletByUid = useMemo(() => {
     const map = new Map<string, MemberWallet>();
     for (const w of wallets) map.set(w.userId, w);
@@ -365,9 +328,6 @@ export function AdminPanel({
       (acc, w) => acc + Number(w.grossAmount || 0),
       0
     );
-    const best10Count = transactionsLoaded
-      ? currentMonthLeaderboard.top10.length
-      : Math.min(10, currentMonthEntries.filter((e) => e.eligibleEarnings > 0).length);
 
     return {
       totalMembers: membersOnly.length,
@@ -387,7 +347,6 @@ export function AdminPanel({
       totalPaidGross,
       totalPaidNet,
       totalFeesCollected,
-      best10Count,
     };
   }, [
     users,
@@ -399,8 +358,6 @@ export function AdminPanel({
     transactionsLoaded,
     unreversedRewards.rewards,
     withdrawals,
-    currentMonthLeaderboard.top10.length,
-    currentMonthEntries,
   ]);
 
   async function handlePurgeApproved() {
@@ -485,6 +442,7 @@ export function AdminPanel({
     setTaskLink('https://');
     setTaskReward('20');
     setTaskActive(true);
+    setTaskModalError(null);
     setTaskModalOpen(true);
   };
 
@@ -495,6 +453,7 @@ export function AdminPanel({
     setTaskLink(task.externalLink);
     setTaskReward(String(task.rewardAmount));
     setTaskActive(task.isActive);
+    setTaskModalError(null);
     setTaskModalOpen(true);
   };
 
@@ -505,6 +464,7 @@ export function AdminPanel({
     setTaskLink(task.externalLink);
     setTaskReward(String(task.rewardAmount));
     setTaskActive(true);
+    setTaskModalError(null);
     setTaskModalOpen(true);
     setBanner({
       type: 'success',
@@ -515,9 +475,27 @@ export function AdminPanel({
   const handleSaveTask = async (e: React.FormEvent) => {
     e.preventDefault();
     setBanner(null);
+    setTaskModalError(null);
+
+    const cleanTitle = taskTitle.trim().slice(0, MAX_TASK_TITLE_LENGTH);
+    const cleanInstructions = taskInstructions.trim().slice(0, MAX_TASK_INSTRUCTIONS_LENGTH);
+    const cleanLink = taskLink.trim();
     const reward = Number(taskReward);
-    if (!Number.isInteger(reward) || reward < 1) {
-      setBanner({ type: 'error', text: 'Reward must be a whole Taka integer >= ৳1.' });
+
+    if (cleanTitle.length < 1) {
+      setTaskModalError('টাস্কের টাইটেল লিখুন।');
+      return;
+    }
+    if (cleanInstructions.length < 5) {
+      setTaskModalError('টাস্কের নির্দেশনা কমপক্ষে ৫ অক্ষরের হতে হবে।');
+      return;
+    }
+    if (cleanLink.length < 8 || !/^https?:\/\/\S+/i.test(cleanLink)) {
+      setTaskModalError('সঠিক লিংক দিন (https://... সহ)।');
+      return;
+    }
+    if (!Number.isInteger(reward) || reward < 1 || reward > 100000) {
+      setTaskModalError('রিওয়ার্ড পরিমাণ অবশ্যই ১ থেকে ১০০,০০০ টাকার মধ্যে পূর্ণসংখ্যা হতে হবে।');
       return;
     }
 
@@ -527,9 +505,9 @@ export function AdminPanel({
         await apiRequest(`/api/admin/tasks/${editingTask.taskId}`, {
           method: 'PUT',
           body: {
-            title: taskTitle.trim().slice(0, MAX_TASK_TITLE_LENGTH),
-            instructions: taskInstructions.trim().slice(0, MAX_TASK_INSTRUCTIONS_LENGTH),
-            externalLink: taskLink.trim(),
+            title: cleanTitle,
+            instructions: cleanInstructions,
+            externalLink: cleanLink,
             rewardAmount: reward,
             isActive: taskActive,
           },
@@ -539,9 +517,9 @@ export function AdminPanel({
         await apiRequest('/api/admin/tasks', {
           method: 'POST',
           body: {
-            title: taskTitle.trim().slice(0, MAX_TASK_TITLE_LENGTH),
-            instructions: taskInstructions.trim().slice(0, MAX_TASK_INSTRUCTIONS_LENGTH),
-            externalLink: taskLink.trim(),
+            title: cleanTitle,
+            instructions: cleanInstructions,
+            externalLink: cleanLink,
             rewardAmount: reward,
             isActive: taskActive,
           },
@@ -550,9 +528,11 @@ export function AdminPanel({
       }
       setTaskModalOpen(false);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save task.';
+      setTaskModalError(msg);
       setBanner({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to save task.',
+        text: msg,
       });
     } finally {
       setBusyId(null);
@@ -936,8 +916,6 @@ export function AdminPanel({
 
   const navItems: { id: AdminTab; label: string }[] = [
     { id: 'overview', label: 'Overview' },
-    { id: 'best_10', label: `Best 10 (${stats.best10Count})` },
-    { id: 'spin', label: 'Daily Spin' },
     { id: 'members', label: `Members (${stats.pendingMembers})` },
     { id: 'assistants', label: `Assistant Admins (${stats.activeAssistantsCount})` },
     { id: 'tasks', label: `Tasks (${tasks.length})` },
@@ -1084,51 +1062,7 @@ export function AdminPanel({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-            <button
-              type="button"
-              onClick={() => setActiveTab('best_10')}
-              className="text-left rounded-2xl bg-[#0D1730]/95 border border-amber-400/35 p-5 flex items-center justify-between gap-4"
-            >
-              <div>
-                <p className="text-xs text-sky-200/75 inline-flex items-center gap-1.5">
-                  <Trophy className="w-3.5 h-3.5 text-amber-300" />
-                  <span>Best 10 ({currentDhakaBounds.monthLabel})</span>
-                </p>
-                <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-amber-300">
-                  {stats.best10Count} / 10
-                </p>
-                <p className="mt-1 text-xs text-sky-200/60">
-                  Configure prizes, finalize archives & track delivery
-                </p>
-              </div>
-              <span className="min-h-[38px] px-3 rounded-xl bg-amber-400/15 text-amber-200 text-xs font-semibold inline-flex items-center shrink-0">
-                Manage Best 10
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('spin')}
-              className="text-left rounded-2xl bg-[#0D1730]/95 border border-pink-400/35 p-5 flex items-center justify-between gap-4"
-            >
-              <div>
-                <p className="text-xs text-sky-200/75 inline-flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-pink-300" />
-                  <span>Daily Spin &amp; Win</span>
-                </p>
-                <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-pink-200">
-                  10 PM · 30 Slots
-                </p>
-                <p className="mt-1 text-xs text-sky-200/60">
-                  Live winners, reports, CSV export &amp; pool rules
-                </p>
-              </div>
-              <span className="min-h-[38px] px-3 rounded-xl bg-pink-500/15 text-pink-200 text-xs font-semibold inline-flex items-center shrink-0">
-                Manage Spin
-              </span>
-            </button>
-
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <button
               type="button"
               onClick={() => {
@@ -1178,7 +1112,7 @@ export function AdminPanel({
                 ডাটাবেস স্পেস ও ডেইলি কোটা সেভার (Deep Space Cleanup)
               </h2>
               <p className="text-xs text-sky-200/70 leading-relaxed max-w-2xl">
-                পুরাতন Approved/Rejected টাস্কের স্ক্রিনশট, প্রোফাইল ছবি, অডিট লগ, নোটিফিকেশন এবং পাসওয়ার্ড রিকোয়েস্ট এক ক্লিকে মুছে ফেলে ডাটাবেসের জায়গা খালি করুন। মেম্বারদের ওয়ালেট ব্যালেন্স ও Best 10 হিসাব সম্পূর্ণ অক্ষত থাকবে।
+                পুরাতন Approved/Rejected টাস্কের স্ক্রিনশট, প্রোফাইল ছবি, অডিট লগ, নোটিফিকেশন এবং পাসওয়ার্ড রিকোয়েস্ট এক ক্লিকে মুছে ফেলে ডাটাবেসের জায়গা খালি করুন। মেম্বারদের ওয়ালেট ব্যালেন্স সম্পূর্ণ অক্ষত থাকবে।
               </p>
             </div>
             <button
@@ -2449,18 +2383,6 @@ export function AdminPanel({
         </div>
       )}
 
-      {/* 10. BEST 10 MONTHLY LEADERBOARD MANAGEMENT */}
-      {activeTab === 'best_10' && (
-        <AdminBest10Section
-          users={users}
-          transactions={transactions}
-          onBanner={setBanner}
-        />
-      )}
-
-      {/* 11. DAILY SPIN & WIN CONTROL PANEL */}
-      {activeTab === 'spin' && <AdminSpinSection onBanner={setBanner} />}
-
       {/* MODAL: Create / Edit Task */}
       {taskModalOpen && (
         <div
@@ -2497,10 +2419,11 @@ export function AdminPanel({
                 <input
                   type="text"
                   required
+                  minLength={1}
                   maxLength={MAX_TASK_TITLE_LENGTH}
                   value={taskTitle}
                   onChange={(e) => setTaskTitle(e.target.value)}
-                  placeholder="e.g., Follow Official Page & Screenshot Confirmation"
+                  placeholder="e.g., X Follow & Screenshot Confirmation"
                   className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#070E20] border border-white/15 text-sm text-white"
                 />
               </div>
@@ -2564,6 +2487,12 @@ export function AdminPanel({
                   className="w-full p-3.5 rounded-xl bg-[#070E20] border border-white/15 text-sm text-white"
                 />
               </div>
+
+              {taskModalError && (
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/35 text-xs text-rose-200 font-medium">
+                  {taskModalError}
+                </div>
+              )}
 
               <button
                 type="submit"

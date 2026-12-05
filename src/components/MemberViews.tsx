@@ -23,9 +23,7 @@ import {
   Search,
   Send,
   ShieldAlert,
-  Sparkles,
   Trash2,
-  Trophy,
   Upload,
   Wallet,
   X,
@@ -33,11 +31,9 @@ import {
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import {
-  getDhakaMonthBounds,
-  getDhakaMonthKey,
+  getDhakaWithdrawalWindowState,
   getUnreversedRewardTransactions,
-} from '../lib/leaderboard';
-import { getDhakaSpinDateParts } from '../lib/spin';
+} from '../lib/dhakaTime';
 import {
   apiRequest,
   formatBdt,
@@ -159,8 +155,6 @@ export function MemberDashboardView({
   }, [tasks, submissions, rewardSummary]);
 
   const recentTransactions = useMemo(() => transactions.slice(0, 5), [transactions]);
-  const currentDhakaMonth = useMemo(() => getDhakaMonthBounds(getDhakaMonthKey()), []);
-  const dhakaSpin = useMemo(() => getDhakaSpinDateParts(), []);
 
   return (
     <div className="space-y-6">
@@ -204,22 +198,6 @@ export function MemberDashboardView({
               <span>Upload Photo</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => onNavigate('best_10')}
-            className="min-h-[44px] px-4 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-xs sm:text-sm font-semibold text-amber-200 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Trophy className="w-4 h-4 text-amber-300" />
-            <span>Best 10</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('spin')}
-            className="min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-pink-500/25 to-amber-500/20 hover:from-pink-500/35 hover:to-amber-500/30 border border-pink-400/45 text-xs sm:text-sm font-semibold text-pink-100 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Sparkles className="w-4 h-4 text-pink-300" />
-            <span>ডেইলি স্পিন</span>
-          </button>
           <button
             type="button"
             onClick={() => onNavigate('custom_task')}
@@ -362,71 +340,8 @@ export function MemberDashboardView({
         </button>
       </div>
 
-      {/* Daily Spin & Win, Best 10 & Custom Task Feature Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Daily Spin & Win Quick Access Card */}
-        <div className="rounded-2xl bg-gradient-to-r from-[#2A103D] via-[#171842] to-[#0D1730] border border-pink-400/40 p-4 sm:p-5 flex flex-col justify-between gap-4">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <div className="w-11 h-11 rounded-xl bg-pink-500/20 border border-pink-400/40 flex items-center justify-center text-pink-300 shrink-0">
-              <Sparkles className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm sm:text-base font-bold text-white">দৈনিক স্পিন ও জিতুন</h2>
-                <span className="px-2 py-0.5 rounded-md bg-pink-500/15 border border-pink-400/35 text-[10px] font-semibold text-pink-200">
-                  রাত ১০টা · ৩০ স্লট
-                </span>
-              </div>
-              <p className="text-xs text-sky-200/80 mt-0.5 leading-relaxed">
-                {dhakaSpin.dayType === 'friday'
-                  ? 'আজ শুক্রবার মেগা স্পিন! সর্বোচ্চ ১০০ টাকা ইনস্ট্যান্ট ওয়ালেট বোনাস।'
-                  : dhakaSpin.dayType === 'monday'
-                  ? 'আজ সোমবার স্পেশাল স্পিন! ২ জন জিতবেন ৫০ টাকা করে।'
-                  : 'প্রতিদিন রাত ১০টায় স্পিন করে জিতে নিন ৫ থেকে ১০০ টাকা — সরাসরি ওয়ালেটে!'}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('spin')}
-            className="min-h-[44px] w-full px-4 rounded-xl bg-gradient-to-r from-pink-500 to-amber-400 hover:from-pink-400 hover:to-amber-300 text-slate-950 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-          >
-            <Sparkles className="w-4 h-4" />
-            <span>স্পিন ও জিতুন ওপেন করুন</span>
-          </button>
-        </div>
-
-        {/* Best 10 Monthly Leaderboard Menu Card */}
-        <div className="rounded-2xl bg-gradient-to-r from-[#1A1A3A] via-[#101C3D] to-[#0D1730] border border-amber-400/35 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <div className="w-11 h-11 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
-              <Trophy className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm sm:text-base font-bold text-white">Best 10</h2>
-                <span className="px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/30 text-[11px] font-mono tabular-nums font-semibold text-amber-200">
-                  {currentDhakaMonth.monthLabel}
-                </span>
-              </div>
-              <p className="text-xs text-sky-200/75 mt-0.5 leading-relaxed">
-                Monthly Top Earners — ১ম–৫ম স্থান: ৳100 · ৬ষ্ঠ–১০ম স্থান: ৳50 (মাস শেষে অটো ওয়ালেটে যোগ
-                হবে)।
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('best_10')}
-            className="min-h-[44px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Trophy className="w-4 h-4" />
-            <span>Open Best 10</span>
-          </button>
-        </div>
-
-        {/* Custom Task Submission Quick Access Card */}
-        <div className="rounded-2xl bg-gradient-to-r from-[#0E1E3E] via-[#0C1934] to-[#0D1730] border border-teal-400/30 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Custom Task Submission Quick Access Card */}
+      <div className="rounded-2xl bg-gradient-to-r from-[#0E1E3E] via-[#0C1934] to-[#0D1730] border border-teal-400/30 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5 min-w-0">
             <div className="w-11 h-11 rounded-xl bg-teal-500/20 border border-teal-400/35 flex items-center justify-center text-teal-300 shrink-0">
               <FilePlus2 className="w-5 h-5" />
@@ -448,7 +363,6 @@ export function MemberDashboardView({
             <span>Submit Custom Task</span>
           </button>
         </div>
-      </div>
 
       {/* Two-Column Content Split on Desktop */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -1970,6 +1884,7 @@ export function MemberWithdrawView({
   withdrawals: WithdrawalRequest[];
 }) {
   const availableBalance = wallet?.availableBalance ?? 0;
+  const withdrawalWindow = useMemo(() => getDhakaWithdrawalWindowState(), []);
   const [payoutMethod, setPayoutMethod] = useState<PayoutMethod>('bKash');
   const [accountNumber, setAccountNumber] = useState(() =>
     BD_MOBILE_PATTERN.test(profile.phone || '') ? profile.phone : ''
@@ -1985,6 +1900,7 @@ export function MemberWithdrawView({
   const netAmount = isValidInteger ? Math.max(0, parsedGross - feeAmount) : 0;
 
   const validationError = useMemo(() => {
+    if (!withdrawalWindow.isOpen) return withdrawalWindow.closedMessageBn;
     if (!amountInput.trim()) return 'Enter a withdrawal amount in Bangladeshi Taka (৳).';
     if (!isValidInteger) return 'Enter a whole Taka integer amount.';
     if (parsedGross < MIN_WITHDRAWAL_GROSS) {
@@ -1997,11 +1913,15 @@ export function MemberWithdrawView({
       return 'Enter a valid 11-digit Bangladeshi bKash/Nagad mobile number (e.g., 01712345678).';
     }
     return null;
-  }, [amountInput, isValidInteger, parsedGross, availableBalance, accountNumber]);
+  }, [withdrawalWindow, amountInput, isValidInteger, parsedGross, availableBalance, accountNumber]);
 
   const handleOpenConfirm = (e: React.FormEvent) => {
     e.preventDefault();
     setBanner(null);
+    if (!withdrawalWindow.isOpen) {
+      setBanner({ type: 'error', text: withdrawalWindow.closedMessageBn });
+      return;
+    }
     if (validationError) {
       setBanner({ type: 'error', text: validationError });
       return;
@@ -2011,6 +1931,11 @@ export function MemberWithdrawView({
 
   const handleConfirmWithdrawal = async () => {
     if (submitting) return;
+    if (!withdrawalWindow.isOpen) {
+      setConfirmOpen(false);
+      setBanner({ type: 'error', text: withdrawalWindow.closedMessageBn });
+      return;
+    }
     setSubmitting(true);
     setBanner(null);
     try {
@@ -2051,11 +1976,38 @@ export function MemberWithdrawView({
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-white">Withdraw Funds</h1>
           <p className="text-xs sm:text-sm text-sky-200/70 mt-0.5">
-            Minimum Withdraw 100 Tk · Request payout via bKash or Nagad with a fixed ৳5 processing fee.
+            Minimum Withdraw 100 Tk · প্রতি মাসের ১–৩ তারিখে bKash বা Nagad-এ আবেদন করা যায় (৳5 ফি)।
           </p>
         </div>
         <div className="text-xs sm:text-sm font-mono tabular-nums font-semibold text-amber-300 shrink-0">
-          Minimum Withdraw 100 Tk
+          মাসের ১–৩ তারিখ · Min ৳100
+        </div>
+      </div>
+
+      {/* Monthly Withdrawal Schedule Notice (1st–3rd Only) */}
+      <div
+        className={`p-4 rounded-2xl border flex items-start gap-3 ${
+          withdrawalWindow.isOpen
+            ? 'bg-emerald-500/12 border-emerald-400/35 text-emerald-100'
+            : 'bg-rose-500/12 border-rose-400/35 text-rose-100'
+        }`}
+      >
+        {withdrawalWindow.isOpen ? (
+          <CheckCircle2 className="w-5 h-5 text-emerald-300 shrink-0 mt-0.5" />
+        ) : (
+          <Lock className="w-5 h-5 text-rose-300 shrink-0 mt-0.5" />
+        )}
+        <div className="space-y-1 text-xs sm:text-sm">
+          <p className="font-bold text-white">
+            {withdrawalWindow.isOpen
+              ? 'উইথড্র আবেদন চালু আছে (প্রতি মাসের ১–৩ তারিখ)'
+              : 'উইথড্র আবেদন বর্তমানে বন্ধ আছে (শুধু মাসের ১–৩ তারিখ খোলা)'}
+          </p>
+          <p className="leading-relaxed">
+            {withdrawalWindow.isOpen
+              ? withdrawalWindow.openMessageBn
+              : withdrawalWindow.closedMessageBn}
+          </p>
         </div>
       </div>
 
@@ -2075,7 +2027,9 @@ export function MemberWithdrawView({
         {/* Request Form & Pre-Confirmation Breakdown */}
         <form
           onSubmit={handleOpenConfirm}
-          className="lg:col-span-6 rounded-2xl bg-[#0D1730]/95 border border-white/10 p-5 sm:p-6 space-y-5"
+          className={`lg:col-span-6 rounded-2xl bg-[#0D1730]/95 border border-white/10 p-5 sm:p-6 space-y-5 ${
+            !withdrawalWindow.isOpen ? 'opacity-75' : ''
+          }`}
         >
           <div className="pb-4 border-b border-white/10 space-y-1.5">
             <div className="flex items-center justify-between">
@@ -2085,9 +2039,9 @@ export function MemberWithdrawView({
               </span>
             </div>
             <div className="flex items-center justify-between text-xs">
-              <span className="text-sky-200/65">Withdrawal Limit</span>
-              <span className="font-mono tabular-nums font-semibold text-amber-300">
-                Minimum Withdraw 100 Tk
+              <span className="text-sky-200/65">Withdrawal Schedule</span>
+              <span className="font-semibold text-amber-300">
+                প্রতি মাসের ১–৩ তারিখ ({withdrawalWindow.currentDateBn})
               </span>
             </div>
           </div>
@@ -2100,8 +2054,9 @@ export function MemberWithdrawView({
                 <button
                   key={method}
                   type="button"
+                  disabled={!withdrawalWindow.isOpen}
                   onClick={() => setPayoutMethod(method)}
-                  className={`min-h-[48px] px-4 rounded-xl border text-sm font-semibold transition-colors whitespace-nowrap ${
+                  className={`min-h-[48px] px-4 rounded-xl border text-sm font-semibold transition-colors whitespace-nowrap disabled:cursor-not-allowed ${
                     payoutMethod === method
                       ? 'bg-teal-500/20 border-teal-400 text-teal-200'
                       : 'bg-[#070E20] border-white/12 text-sky-200/75 hover:text-white'
@@ -2121,11 +2076,12 @@ export function MemberWithdrawView({
             <input
               type="tel"
               required
+              disabled={!withdrawalWindow.isOpen}
               maxLength={14}
               value={accountNumber}
               onChange={(e) => setAccountNumber(e.target.value)}
               placeholder="01712345678"
-              className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#070E20] border border-white/15 text-sm font-mono tabular-nums text-white placeholder:text-sky-200/35 focus:outline-none focus:border-teal-400"
+              className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#070E20] border border-white/15 text-sm font-mono tabular-nums text-white placeholder:text-sky-200/35 focus:outline-none focus:border-teal-400 disabled:cursor-not-allowed"
             />
           </div>
 
@@ -2144,10 +2100,11 @@ export function MemberWithdrawView({
               step={1}
               min={MIN_WITHDRAWAL_GROSS}
               required
+              disabled={!withdrawalWindow.isOpen}
               value={amountInput}
               onChange={(e) => setAmountInput(e.target.value)}
               placeholder="100"
-              className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070E20] border border-white/15 text-base font-bold font-mono tabular-nums text-white focus:outline-none focus:border-teal-400"
+              className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070E20] border border-white/15 text-base font-bold font-mono tabular-nums text-white focus:outline-none focus:border-teal-400 disabled:cursor-not-allowed"
             />
             {isValidInteger && parsedGross > 0 && parsedGross < MIN_WITHDRAWAL_GROSS && (
               <p className="mt-1.5 text-xs text-rose-300 font-medium">
@@ -2159,8 +2116,9 @@ export function MemberWithdrawView({
                 <button
                   key={preset}
                   type="button"
+                  disabled={!withdrawalWindow.isOpen}
                   onClick={() => setAmountInput(String(preset))}
-                  className="min-h-[38px] px-3 rounded-lg bg-white/6 hover:bg-white/12 text-xs font-mono tabular-nums text-sky-100"
+                  className="min-h-[38px] px-3 rounded-lg bg-white/6 hover:bg-white/12 text-xs font-mono tabular-nums text-sky-100 disabled:cursor-not-allowed"
                 >
                   ৳{preset}
                 </button>
@@ -2168,8 +2126,9 @@ export function MemberWithdrawView({
               {availableBalance >= MIN_WITHDRAWAL_GROSS && (
                 <button
                   type="button"
+                  disabled={!withdrawalWindow.isOpen}
                   onClick={() => setAmountInput(String(Math.floor(availableBalance)))}
-                  className="min-h-[38px] px-3 rounded-lg bg-teal-500/15 hover:bg-teal-500/25 text-xs font-semibold text-teal-300"
+                  className="min-h-[38px] px-3 rounded-lg bg-teal-500/15 hover:bg-teal-500/25 text-xs font-semibold text-teal-300 disabled:cursor-not-allowed"
                 >
                   Max ({formatBdt(Math.floor(availableBalance))})
                 </button>
@@ -2202,17 +2161,19 @@ export function MemberWithdrawView({
           </div>
 
           <p className="text-[11px] text-sky-200/60 leading-relaxed">
-            Policy: Minimum Withdraw 100 Tk (৳100). The gross amount is reserved once upon request.
+            Policy: Withdrawals are open ONLY from the 1st to 3rd of each month. Minimum Withdraw 100 Tk (৳100). The gross amount is reserved once upon request.
             No additional fee is charged when marked Paid. If a request is rejected, 100% of the
             gross amount (including the ৳5 fee) is automatically refunded to your Available Balance.
           </p>
 
           <button
             type="submit"
-            disabled={submitting}
-            className="w-full min-h-[48px] px-4 rounded-xl bg-teal-500 hover:bg-teal-400 disabled:opacity-60 text-slate-950 font-semibold text-sm transition-colors whitespace-nowrap"
+            disabled={!withdrawalWindow.isOpen || submitting}
+            className="w-full min-h-[48px] px-4 rounded-xl bg-teal-500 hover:bg-teal-400 disabled:bg-white/10 disabled:text-sky-200/50 disabled:cursor-not-allowed text-slate-950 font-semibold text-sm transition-colors whitespace-nowrap"
           >
-            Review & Confirm Withdrawal
+            {withdrawalWindow.isOpen
+              ? 'Review & Confirm Withdrawal'
+              : `উইথড্র বন্ধ আছে (${withdrawalWindow.nextWindowBn})`}
           </button>
         </form>
 
